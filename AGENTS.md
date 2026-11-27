@@ -43,8 +43,9 @@ Registered during `edict init` (and updated via migrations):
 
 Security review has no ambient Rite hook. The author starts one named Vessel
 Codex session for the exact Seal review using
-`.agents/edict/security-review.md`; it uses `gpt-daybreak-blue-latest` and is
-watched through Agentbus.
+`.agents/edict/security-review.md` and watches it through Agentbus. Launch Codex
+with `--model gpt-6-sol -c daybreak=true -c model_reasoning_effort=xhigh` for
+security reviews, whether through Vessel or directly.
 
 The router hook spawns `edict run responder` which routes messages based on `!` prefixes:
 - `!dev [msg]` — create bone + spawn dev-loop

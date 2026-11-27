@@ -192,8 +192,9 @@ pub fn review_recipe(ask: ReviewAsk, agent: &str, project: &str, indent: &str) -
   maw exec default -- bn bone comment add <id> "Review anchor: $req for <review-id>"
   Set `review_id=<review-id>`, `ws=$WS`, `request_anchor=$req`, and `kind={label}`. Then read and
   execute `.agents/edict/security-review.md`'s **Launch contract** exactly. It starts one named,
-  labelled Vessel Codex session on `gpt-daybreak-blue-latest`, passes those exact values, waits
-  through Agentbus, and has the AUTHOR perform the Rite handoff and terminate that exact session.
+  labelled Vessel Codex session with `--model gpt-6-sol -c daybreak=true -c model_reasoning_effort=xhigh`,
+  passes those exact values, waits through Agentbus, and has the AUTHOR perform the Rite handoff
+  and terminate that exact session.
   Do not use an @mention or scan for another pending review.
 - Agentbus done + a real Seal vote from `{project}-security` on this review is required before
   continuing. Confirm it with `maw exec $WS -- seal review <review-id> --format json`.
@@ -293,7 +294,9 @@ mod tests {
                 .all(|l| l.is_empty() || l.starts_with("    "))
         );
         assert!(recipe.contains("security-review.md"));
-        assert!(recipe.contains("gpt-daybreak-blue-latest"));
+        assert!(
+            recipe.contains("--model gpt-6-sol -c daybreak=true -c model_reasoning_effort=xhigh")
+        );
         assert!(recipe.contains("Agentbus"));
         assert!(recipe.contains("AUTHOR perform the Rite handoff"));
         assert!(recipe.contains("only after teardown succeeds"));

@@ -56,7 +56,7 @@ launch_reviewer() {
   head=$(o "maw exec $ws -- git rev-parse HEAD")
   session="security-${rid}-${head:0:12}"
   o "rite claims stake --agent greeter-security 'review://greeter/$rid' -m 'Dedicated Daybreak review $rid in $ws' --ttl 1200" >/dev/null
-  o "vessel spawn --name $session --label project:greeter --label review:$rid --label workspace:$ws --label role:security-review --rows 50 --cols 200 --timeout 900 --record --cwd \"\$(maw cd $ws)\" --env AGENT=greeter-security --env RITE_AGENT=greeter-security --env EDICT_PROJECT=greeter -- codex --model gpt-daybreak-blue-latest --sandbox workspace-write --ask-for-approval never" >/dev/null
+  o "vessel spawn --name $session --label project:greeter --label review:$rid --label workspace:$ws --label role:security-review --rows 50 --cols 200 --timeout 900 --record --cwd \"\$(maw cd $ws)\" --env AGENT=greeter-security --env RITE_AGENT=greeter-security --env EDICT_PROJECT=greeter -- codex --model gpt-6-sol -c daybreak=true -c model_reasoning_effort=xhigh --sandbox workspace-write --ask-for-approval never" >/dev/null
   o "vessel wait $session --pattern 'trust|Yes, continue' -t 3 >/dev/null 2>&1 && vessel send-keys $session enter; vessel wait $session --stable 800 -t 30 >/dev/null" || true
   pid=$(o "vessel list --format json | jq -r --arg id $session '.agents[] | select(.id == \$id) | .pid'")
   local prompt="You are the dedicated security reviewer for exactly one Seal review.

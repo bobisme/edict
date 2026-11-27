@@ -1091,7 +1091,9 @@ mod tests {
         let prompt = worker.build_prompt();
         assert!(prompt.contains("ASK AND WAIT"));
         assert!(prompt.contains("security-review.md"));
-        assert!(prompt.contains("gpt-daybreak-blue-latest"));
+        assert!(
+            prompt.contains("--model gpt-6-sol -c daybreak=true -c model_reasoning_effort=xhigh")
+        );
         assert!(prompt.contains("Do NOT auto-retry"));
     }
 
