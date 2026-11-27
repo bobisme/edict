@@ -1,0 +1,8 @@
+# bones event log v1
+# fields: wall_ts_us	agent	itc	parents	type	item_id	data	event_hash
+1795820613195440	edict-dev	itc:AQ		item.create	bn-d843	{"description":"Update bundled review instructions, generated project docs, and launch examples to pass the requested Codex model, Daybreak, and reasoning flags.","kind":"task","labels":["risk:low"],"size":"xs","title":"Use GPT-6 Sol with Daybreak for security reviews"}	blake3:gvTukTXLHAy2pDc3ZvuP6Lt5cw5qpf7FEgBxGEoks1A
+1795820632269156	edict-dev	itc:AQ		item.move	bn-d843	{"state":"doing"}	blake3:oU9-JMYawvgTKENVFRvLt-NhxV5UQXGkBnHfGYeKOwg
+1795820632286314	edict-dev	itc:AQ		item.assign	bn-d843	{"action":"assign","agent":"edict-dev"}	blake3:XiiI7hHfIYgrwI15YvM4r0psFNa0_l_yV-7PQU3Ixt8
+1795820632617296	edict-dev	itc:AQ		item.comment	bn-d843	{"body":"Started in workspace bn-d843. Updating the author prompts, managed review docs, and launch example."}	blake3:zrAv6OJJcLsZl_bFCRrIFsGcyrJPlAaM64gyWlPVRv4
+1795820775842398	edict-dev	itc:AQ		item.comment	bn-d843	{"body":"Verified all Cargo tests, formatting, and sandboxed init/sync. Strict Clippy reports the same diagnostics on the original commit and the updated workspace."}	blake3:2GglAsynnFSsGtFD8vr_NucKlu45C1XQviOvko5R3sI
+1795820780995061	edict-dev	itc:AQ		item.move	bn-d843	{"reason":"Merged locally as 934ac4fe","state":"done"}	blake3:WPgolmjOQll02KFSkw-9Egxd7EjOFTq2CfH0zyLkmtg
