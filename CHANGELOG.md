@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.32.1] - 2026-11-27
+
+### Fixed
+
+- Security-review instructions now use GPT-6 Sol with Daybreak enabled and `xhigh` reasoning. Both Vessel and direct Codex launch examples pass `--model gpt-6-sol -c daybreak=true -c model_reasoning_effort=xhigh`.
+
 ## [0.32.0] - 2026-09-28
 
 ### Changed
