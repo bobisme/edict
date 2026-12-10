@@ -12,6 +12,16 @@
 ### Added
 
 - `edict protocol review-round <review-id> --workspace <ws>` reads the review's Seal event log and reports `round` (the reviewer's votes plus one) and `prev_target` (the commit it last voted on). The security-review Launch contract passes both into the reviewer prompt, so the reviewer never guesses the round. A malformed log fails closed and the contract falls back to a full round-1 review.
+- `edict review-stats [--project-root <dir>] [--since/--until <date>] [--reviewer <id>] [--format json]` reads every Seal event log and reports on the security-review loop:
+  - rounds per review (percentiles, plus buckets with each bucket's share of wall time);
+  - median and p90 for reviewer, author-fix and approval-to-merge time;
+  - `risk:`/`severity:` tags of new reviewer threads, by round;
+  - blocking votes, split by the most severe thread they opened, and the hours spent after medium/low-only blocks;
+  - how many later rounds opened exactly one new thread;
+  - the reviews that took 5+ rounds;
+  - follow-up bones filed, closed and escalated.
+
+  On teapot's 263 reviews it reproduces the hand-gathered evidence behind this release. Use `--since` to compare before and after the policy change.
 - `edict protocol finish` files the open threads of an approved review as one follow-up bone, linked to the review, and resolves the threads with a pointer to it before it records the review log. The bone lists thread ids and locations, never reviewer text. Only Seal-form thread ids (`th-[a-z0-9]{1,32}`) are accepted, and they follow a `--`. The step is capped at 500 threads and 50 listed locations. A malformed id or too many threads blocks finish instead of dropping the threads. When finish records the review, the clean-tree check runs before anything is filed.
 
 ## [0.32.1] - 2026-11-27

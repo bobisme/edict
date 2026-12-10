@@ -18,6 +18,7 @@ use commands::doctor::DoctorArgs;
 use commands::hooks::HooksCommand;
 use commands::init::InitArgs;
 use commands::protocol::ProtocolCommand;
+use commands::review_stats::ReviewStatsArgs;
 use commands::run::RunCommand;
 use commands::status::StatusArgs;
 use commands::sync::SyncArgs;
@@ -58,6 +59,8 @@ enum Commands {
         #[command(subcommand)]
         command: ProtocolCommand,
     },
+    /// Report security-review loop stats from Seal event logs (rounds, time, severity, follow-ups)
+    ReviewStats(ReviewStatsArgs),
     /// Run triage (bone scoring and recommendations)
     Triage,
     /// Print the JSON Schema for .edict.toml
@@ -74,6 +77,7 @@ impl Commands {
             Self::Status(_) => "status",
             Self::Hooks { .. } => "hooks",
             Self::Protocol { .. } => "protocol",
+            Self::ReviewStats(_) => "review-stats",
             Self::Triage => "triage",
             Self::Schema => "schema",
         }
@@ -95,6 +99,7 @@ fn main() -> ExitCode {
         Commands::Status(args) => args.execute(),
         Commands::Hooks { command } => command.execute(),
         Commands::Protocol { command } => command.execute(),
+        Commands::ReviewStats(args) => args.execute(),
         Commands::Triage => commands::triage::run_triage(),
         Commands::Schema => commands::schema::run_schema(),
     };

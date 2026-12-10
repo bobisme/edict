@@ -209,6 +209,9 @@ whose fix does not work. Medium/low threads stay open; `edict protocol finish`
 files them as one follow-up bone. Re-reviews are delta reviews bounded by round
 (`edict protocol review-round`, read from the Seal event log). See the
 template's Review policy section (`src/templates/docs/security-review.md`).
+`edict review-stats` measures the loop from Seal event logs (rounds, time per
+round, severity by round, blocks by what they opened, follow-up outcomes);
+`--since` compares before and after a policy change.
 
 ### `edict run responder` — Universal Message Router
 
