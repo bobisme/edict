@@ -580,6 +580,169 @@ pub fn seal_record_cmds(workspace: &str, review_id: &str) -> Vec<String> {
     ]
 }
 
+/// Most open threads one follow-up step will carry.
+///
+/// Each validated id is at most 35 bytes, so the id list stays far below the
+/// kernel's 128 KiB per-argument limit (`MAX_ARG_STRLEN`) that bounds the
+/// whole `sh -c` step.
+pub const MAX_FOLLOW_UP_THREADS: usize = 500;
+/// Locations listed in the follow-up bone; the rest are counted, not listed.
+const MAX_LISTED_LOCATIONS: usize = 50;
+/// Longest file path written into the follow-up bone, in characters.
+const MAX_LISTED_PATH_CHARS: usize = 160;
+
+/// Validate a Seal thread id: `th-` and 1-32 ASCII lowercase letters or digits.
+///
+/// Seal generates ids of this form. Anything else is malformed metadata, and
+/// could be read as an option by the destination CLI even after shell quoting
+/// (`--all` resolves every thread in the repository).
+///
+/// # Errors
+///
+/// Returns an error if the id has any other form.
+pub fn validate_thread_id(id: &str) -> Result<(), ValidationError> {
+    let ok = id.strip_prefix("th-").is_some_and(|rest| {
+        (1..=32).contains(&rest.len())
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(ValidationError::InvalidFormat {
+            field: "thread ID",
+            value: id.to_string(),
+            expected: "th-[a-z0-9]{1,32}",
+        })
+    }
+}
+
+/// Why the follow-up step could not be built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FollowUpError {
+    /// A thread id is not of Seal's generated form.
+    InvalidThreadId(String),
+    /// More open threads than one step may carry.
+    TooManyThreads(usize),
+}
+
+impl std::fmt::Display for FollowUpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidThreadId(id) => write!(
+                f,
+                "open thread id {id:?} is not a Seal thread id (th-...); inspect the review log \
+                 before finishing"
+            ),
+            Self::TooManyThreads(n) => write!(
+                f,
+                "{n} open threads exceed the follow-up limit of {MAX_FOLLOW_UP_THREADS}; file \
+                 and resolve them by hand before finishing"
+            ),
+        }
+    }
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Build the step that files an approved review's open threads as one
+/// follow-up bone, then resolves them with a pointer to it.
+///
+/// Under the security-review severity gate a reviewer may LGTM with
+/// `risk:medium`/`risk:low` threads left open. Merging must not drop them, so
+/// finish files them before the review log is recorded. Resolving threads
+/// writes only `.seal/reviews/<id>`, which the record step commits; it changes
+/// no reviewed code.
+///
+/// One `sh -c` step, chained with `&&`: the executor runs each step in its own
+/// shell, so the new bone id must not cross a step boundary. Every value read
+/// from the review is data at both parsers: shell-quoted for `sh`, and for
+/// Seal, thread ids must have Seal's generated form and follow a `--`. The
+/// step's size is bounded: at most [`MAX_FOLLOW_UP_THREADS`] ids, at most
+/// [`MAX_LISTED_LOCATIONS`] listed locations, paths truncated. The bone carries
+/// thread ids and locations only, never reviewer prose.
+///
+/// # Errors
+///
+/// Returns an error, and builds no step, for a malformed thread id or too many
+/// threads. The caller must stop rather than drop the threads.
+pub fn follow_up_cmd(
+    workspace: &str,
+    review_id: &str,
+    bone_id: &str,
+    threads: &[super::adapters::OpenThread],
+) -> Result<String, FollowUpError> {
+    if threads.len() > MAX_FOLLOW_UP_THREADS {
+        return Err(FollowUpError::TooManyThreads(threads.len()));
+    }
+    if let Some(bad) = threads
+        .iter()
+        .find(|t| validate_thread_id(&t.thread_id).is_err())
+    {
+        return Err(FollowUpError::InvalidThreadId(bad.thread_id.clone()));
+    }
+    let workspace_safe = if validate_workspace_name(workspace).is_ok() {
+        safe_ident(workspace)
+    } else {
+        std::borrow::Cow::Owned(shell_escape(workspace))
+    };
+    let mut locations: Vec<String> = threads
+        .iter()
+        .take(MAX_LISTED_LOCATIONS)
+        .map(|t| {
+            let file = t
+                .file
+                .as_deref()
+                .map(|f| truncate_chars(f, MAX_LISTED_PATH_CHARS));
+            match (file, t.line) {
+                (Some(file), Some(line)) => format!("- {} ({file}:{line})", t.thread_id),
+                (Some(file), None) => format!("- {} ({file})", t.thread_id),
+                _ => format!("- {}", t.thread_id),
+            }
+        })
+        .collect();
+    if threads.len() > MAX_LISTED_LOCATIONS {
+        locations.push(format!(
+            "- … and {} more",
+            threads.len() - MAX_LISTED_LOCATIONS
+        ));
+    }
+    let title = format!("Follow-ups from security review {review_id} ({bone_id})");
+    let description = format!(
+        "Review {review_id} for {bone_id} was approved with {} open non-blocking thread(s) \
+         (risk:medium/low under the security-review severity gate). Fix them here.\n\n{}\n\n\
+         Read them with: maw exec {workspace} -- seal review {review_id} (before the merge) \
+         or maw exec default -- seal review {review_id} (after it).",
+        threads.len(),
+        locations.join("\n"),
+    );
+    let ids: Vec<&str> = threads.iter().map(|t| t.thread_id.as_str()).collect();
+    let note = shell_escape(&format!(
+        "Open non-blocking threads from {review_id} filed as follow-up: "
+    ));
+    Ok(format!(
+        "fu=$(maw exec default -- bn create --title {title} --kind task --label review \
+         --description {description} --format json | jq -r .id) \
+         && [ -n \"$fu\" ] && [ \"$fu\" != null ] \
+         && maw exec {workspace_safe} -- seal threads resolve \
+         --reason \"Deferred to follow-up bone $fu (non-blocking at LGTM)\" -- {ids} \
+         && maw exec default -- bn bone comment add {bone} {note}\"$fu\"",
+        title = shell_escape(&title),
+        description = shell_escape(&description),
+        ids = ids.join(" "),
+        bone = shell_escape(bone_id),
+    ))
+}
+
 /// Build a check that fails when anything outside the review log is uncommitted.
 ///
 /// `maw ws merge` merges the live workspace, including uncommitted additions
@@ -795,6 +958,200 @@ mod tests {
                 assert!(status.success(), "sh -n rejects: {step}");
             }
         }
+    }
+
+    fn open_thread(
+        id: &str,
+        file: Option<&str>,
+        line: Option<u32>,
+    ) -> super::super::adapters::OpenThread {
+        super::super::adapters::OpenThread {
+            thread_id: id.to_string(),
+            file: file.map(str::to_string),
+            line,
+        }
+    }
+
+    #[test]
+    fn follow_up_cmd_is_one_valid_step() {
+        let threads = [
+            open_thread("th-1abc", Some("src/a.rs"), Some(12)),
+            open_thread("th-2def", Some("it's $(touch pwned)`x`.rs"), None),
+            open_thread("th-3ghi", None, None),
+        ];
+        let step = follow_up_cmd("frost-castle", "cr-123", "bn-1ty9", &threads).unwrap();
+        let status = std::process::Command::new("sh")
+            .args(["-n", "-c", &step])
+            .status()
+            .expect("sh runs");
+        assert!(status.success(), "sh -n rejects: {step}");
+        assert!(step.starts_with("fu=$(maw exec default -- bn create "));
+        assert!(step.contains(
+            "seal threads resolve --reason \"Deferred to follow-up bone $fu (non-blocking at LGTM)\" -- th-1abc th-2def th-3ghi "
+        ));
+        assert!(step.contains("[ -n \"$fu\" ] && [ \"$fu\" != null ]"));
+    }
+
+    /// th-br5wfy: a thread id is data at Seal's parser too. An id that Seal
+    /// would read as an option (`--all` resolves every thread in the repo),
+    /// or any id not of Seal's generated form, builds no step at all.
+    #[test]
+    fn follow_up_cmd_refuses_ids_that_are_not_seal_thread_ids() {
+        for bad in [
+            "--all",
+            "--path=/other/repo",
+            "-x",
+            "th-",
+            "th-ABC",
+            "th-a b",
+            "th-a'b",
+            "cr-123",
+            "th-0123456789abcdef0123456789abcdef0",
+        ] {
+            let threads = [
+                open_thread("th-good1", Some("a.rs"), Some(1)),
+                open_thread(bad, Some("a.rs"), Some(1)),
+            ];
+            assert_eq!(
+                follow_up_cmd("frost-castle", "cr-123", "bn-1", &threads),
+                Err(FollowUpError::InvalidThreadId(bad.to_string())),
+                "{bad}"
+            );
+        }
+        assert!(validate_thread_id("th-0123456789abcdef0123456789abcdef").is_ok());
+    }
+
+    /// th-1apy41: the whole step is one `sh -c` argument, which Linux caps at
+    /// 128 KiB. The worst input the builder accepts — the most threads, each
+    /// with the longest valid id and a huge path — must stay well under it,
+    /// and one thread more is refused rather than built.
+    #[test]
+    fn follow_up_cmd_is_bounded_for_the_worst_accepted_input() {
+        let long_path = "d/".repeat(5000);
+        let threads: Vec<_> = (0..MAX_FOLLOW_UP_THREADS)
+            .map(|i| open_thread(&format!("th-{i:0>32}"), Some(&long_path), Some(u32::MAX)))
+            .collect();
+        let step = follow_up_cmd("frost-castle", "cr-123", "bn-1", &threads).unwrap();
+        assert!(step.len() < 64 * 1024, "step is {} bytes", step.len());
+        assert!(step.contains(&format!(
+            "… and {} more",
+            MAX_FOLLOW_UP_THREADS - MAX_LISTED_LOCATIONS
+        )));
+        let status = std::process::Command::new("sh")
+            .args(["-n", "-c", &step])
+            .status()
+            .expect("sh runs");
+        assert!(status.success());
+
+        let mut too_many = threads;
+        too_many.push(open_thread("th-extra", None, None));
+        assert_eq!(
+            follow_up_cmd("frost-castle", "cr-123", "bn-1", &too_many),
+            Err(FollowUpError::TooManyThreads(MAX_FOLLOW_UP_THREADS + 1))
+        );
+    }
+
+    /// Run the follow-up step against a fake `maw` and check what each tool
+    /// receives: the hostile file name arrives as one literal argument, the
+    /// new bone id flows from `bn create` into the resolve reason and the bone
+    /// comment, and a failed create stops before any thread is resolved.
+    #[cfg(unix)]
+    #[test]
+    fn follow_up_cmd_passes_literal_values_and_fails_closed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if std::process::Command::new("jq")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipping: jq not installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("edict-fake-maw-fu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("calls.log");
+        let maw = dir.join("maw");
+        std::fs::write(
+            &maw,
+            format!(
+                "#!/bin/sh\n\
+                 for a in \"$@\"; do printf '%s\\037' \"$a\" >> '{log}'; done; printf '\\036' >> '{log}'\n\
+                 case \"$*\" in *'bn create'*) \
+                   [ -n \"$FAIL_CREATE\" ] && exit 1; echo '{{\"id\":\"bn-new1\"}}';; esac\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&maw, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        let hostile = "it's $(touch pwned)`x`.rs";
+        let threads = [open_thread("th-1abc", Some(hostile), Some(3))];
+        let step = follow_up_cmd("frost-castle", "cr-123", "bn-1ty9", &threads).unwrap();
+
+        let ok = std::process::Command::new("sh")
+            .args(["-c", &step])
+            .current_dir(&dir)
+            .env("PATH", &path)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let calls: Vec<Vec<&str>> = calls
+            .split('\x1e')
+            .filter(|c| !c.is_empty())
+            .map(|c| c.split('\x1f').filter(|a| !a.is_empty()).collect())
+            .collect();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        let description = calls[0]
+            .iter()
+            .position(|a| *a == "--description")
+            .map(|i| calls[0][i + 1])
+            .unwrap();
+        assert!(description.contains(&format!("th-1abc ({hostile}:3)")));
+        assert!(!dir.join("pwned").exists());
+        assert_eq!(
+            calls[1],
+            [
+                "exec",
+                "frost-castle",
+                "--",
+                "seal",
+                "threads",
+                "resolve",
+                "--reason",
+                "Deferred to follow-up bone bn-new1 (non-blocking at LGTM)",
+                "--",
+                "th-1abc"
+            ]
+        );
+        assert_eq!(
+            calls[2].last().copied(),
+            Some("Open non-blocking threads from cr-123 filed as follow-up: bn-new1")
+        );
+
+        std::fs::remove_file(&log).unwrap();
+        let failed = std::process::Command::new("sh")
+            .args(["-c", &step])
+            .current_dir(&dir)
+            .env("PATH", &path)
+            .env("FAIL_CREATE", "1")
+            .status()
+            .unwrap();
+        assert!(!failed.success());
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            calls.matches('\x1e').count(),
+            1,
+            "nothing after a failed create: {calls}"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The clean check is a security gate: a `git status` that fails with no

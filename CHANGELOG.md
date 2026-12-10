@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- **Security-review policy.** The dedicated reviewer now blocks only on `risk:critical`, `risk:high` (guard bypass, trust-boundary crossing, secret exposure, auth or scope error, crash or DoS from untrusted input), a regression, or an earlier blocker whose fix does not fix it. `risk:medium` and `risk:low` threads stay open as follow-ups and the vote is LGTM. Before, the prompt said "LGTM only after the exact review is adequately reviewed; otherwise BLOCK", so any finding blocked. In teapot, 16% of reviews ran 5+ rounds and took 70% of review time, mostly one medium finding per round.
+- Every blocking finding must state a reproducer (input, expected and actual outcome, ideally a failing test). A finding with no input that reaches a security-relevant wrong outcome is `risk:medium`.
+- Re-reviews are delta reviews. From round 2 the reviewer checks each open blocker at the new head, then only `prev_target..head` for regressions. It does not audit the whole range again. From round 3 it blocks only on a regression from the latest fix, an unfixed earlier blocker, or a new high/critical finding. From round 5 it reports that the review is not converging and names the class of issue that keeps coming back.
+- Round 1 asks for whole-class findings: every bypass of the same guard, the invariant the guard must keep, and the sites checked. The author fixes a pattern once with a shared helper, lists the audited call sites, adds the reproducer as a regression test, and can dispute a blocker's severity on its thread. The next round must rule on the dispute.
+
+### Added
+
+- `edict protocol review-round <review-id> --workspace <ws>` reads the review's Seal event log and reports `round` (the reviewer's votes plus one) and `prev_target` (the commit it last voted on). The security-review Launch contract passes both into the reviewer prompt, so the reviewer never guesses the round. A malformed log fails closed and the contract falls back to a full round-1 review.
+- `edict protocol finish` files the open threads of an approved review as one follow-up bone, linked to the review, and resolves the threads with a pointer to it before it records the review log. The bone lists thread ids and locations, never reviewer text. Only Seal-form thread ids (`th-[a-z0-9]{1,32}`) are accepted, and they follow a `--`. The step is capped at 500 threads and 50 listed locations. A malformed id or too many threads blocks finish instead of dropping the threads. When finish records the review, the clean-tree check runs before anything is filed.
+
 ## [0.32.1] - 2026-11-27
 
 ### Fixed

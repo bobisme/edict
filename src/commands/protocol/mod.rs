@@ -9,6 +9,7 @@ pub mod render;
 pub mod resume;
 pub mod review;
 pub mod review_gate;
+pub mod review_round;
 pub mod review_select;
 pub mod shell;
 
@@ -123,6 +124,23 @@ pub enum ProtocolCommand {
         #[command(flatten)]
         args: ProtocolArgs,
     },
+    /// Report which round a security review is in and the commit its reviewer last voted on
+    ///
+    /// Reads the review's Seal event log. `round` is the reviewer's votes so far plus one;
+    /// `prev_target` is the base of the delta a re-review checks. Used by
+    /// .agents/edict/security-review.md's Launch contract.
+    ReviewRound {
+        /// Review ID (cr-...)
+        review_id: String,
+        /// Workspace that holds the review
+        #[arg(long)]
+        workspace: String,
+        /// Reviewer whose votes count (default: <project>-security)
+        #[arg(long)]
+        reviewer: Option<String>,
+        #[command(flatten)]
+        args: ProtocolArgs,
+    },
     /// Check for held resources and output cleanup commands
     Cleanup {
         /// Execute cleanup steps instead of outputting them
@@ -190,6 +208,12 @@ impl ProtocolCommand {
                 *execute,
                 args,
             ),
+            Self::ReviewRound {
+                review_id,
+                workspace,
+                reviewer,
+                args,
+            } => Self::execute_review_round(review_id, workspace, reviewer.as_deref(), args),
             Self::Cleanup { execute, args } => Self::execute_cleanup(*execute, args),
             Self::Merge {
                 workspace,
@@ -268,6 +292,22 @@ impl ProtocolCommand {
             format,
             layout,
         })
+    }
+
+    /// Handle the `ReviewRound` subcommand.
+    fn execute_review_round(
+        review_id: &str,
+        workspace: &str,
+        reviewer: Option<&str>,
+        args: &ProtocolArgs,
+    ) -> anyhow::Result<()> {
+        let project_root = Self::resolve_project_root(args)?;
+        let (config_path, _) = crate::config::find_config_in_project(&project_root)?;
+        let config = Config::load(&config_path)?;
+        let project = args.resolve_project(&config);
+        let reviewer =
+            reviewer.map_or_else(|| shell::security_reviewer_name(&project), str::to_string);
+        review_round::execute(review_id, workspace, &reviewer, args.resolve_format())
     }
 
     /// Handle the `Cleanup` subcommand.

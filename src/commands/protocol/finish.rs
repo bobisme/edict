@@ -297,6 +297,16 @@ fn build_review_found_guidance(
         ReviewGateStatus::Approved => {
             // Ready to finish
             guidance.status = ProtocolStatus::Ready;
+            if !add_follow_up_step(
+                guidance,
+                gc.workspace,
+                review_id,
+                gc.bone_id,
+                gc.no_merge,
+                review_detail,
+            ) {
+                return false;
+            }
             build_finish_steps(
                 guidance,
                 &FinishStepsParams {
@@ -366,6 +376,46 @@ fn build_review_found_guidance(
         }
     }
     false
+}
+
+/// File an approved review's open threads before anything else, so the merge
+/// cannot drop them.
+///
+/// Under the security-review severity gate an LGTM may leave non-blocking
+/// (`risk:medium`/`risk:low`) threads open; they become one follow-up bone.
+/// When this finish will record the review, the clean-tree check runs first,
+/// so a finish that would stop on a dirty tree stops before it files or
+/// resolves anything. Returns `false`, having marked the guidance blocked,
+/// when the threads cannot be filed safely: finish must not drop them.
+fn add_follow_up_step(
+    guidance: &mut ProtocolGuidance,
+    workspace: &str,
+    review_id: &str,
+    bone_id: &str,
+    no_merge: bool,
+    review_detail: &super::adapters::ReviewDetail,
+) -> bool {
+    if review_detail.open_threads.is_empty() {
+        return true;
+    }
+    match shell::follow_up_cmd(workspace, review_id, bone_id, &review_detail.open_threads) {
+        Ok(step) => {
+            guidance.diagnostic(format!(
+                "Review {review_id} is approved with {} open non-blocking thread(s); \
+                 filing them as one follow-up bone before finishing.",
+                review_detail.open_threads.len()
+            ));
+            if !no_merge {
+                guidance.step(shell::seal_clean_check_cmd(workspace, review_id));
+            }
+            guidance.step(step);
+            true
+        }
+        Err(e) => {
+            guidance.blocked(format!("review {review_id}: {e}"));
+            false
+        }
+    }
 }
 
 /// Whether finishing this bone would merge code that needs a human approval.
@@ -843,6 +893,7 @@ mod tests {
             change_id: None,
             votes: vec![],
             open_thread_count: 1,
+            open_threads: Vec::new(),
         };
 
         build_blocked_section(
@@ -931,6 +982,7 @@ mod tests {
             change_id: None,
             votes: vec![],
             open_thread_count: 0,
+            open_threads: Vec::new(),
         };
         let reviewers = ["edict-security".to_string()];
 
@@ -1013,5 +1065,95 @@ mod tests {
         let diag = g.diagnostics.join("\n");
         assert!(diag.contains("src/main.rs"), "{diag}");
         assert!(diag.contains("approval_stale:false"), "{diag}");
+    }
+
+    #[test]
+    fn approved_review_with_open_threads_files_them_first() {
+        let mut detail = super::super::adapters::ReviewDetail {
+            review_id: "cr-123".into(),
+            title: None,
+            status: "approved".into(),
+            status_changed_at: None,
+            status_changed_by: None,
+            change_id: None,
+            votes: vec![],
+            open_thread_count: 1,
+            open_threads: vec![super::super::adapters::OpenThread {
+                thread_id: "th-1abc".into(),
+                file: Some("src/a.rs".into()),
+                line: Some(4),
+            }],
+        };
+        let mut guidance = ProtocolGuidance::new("finish");
+        assert!(add_follow_up_step(
+            &mut guidance,
+            "frost-castle",
+            "cr-123",
+            "bn-1",
+            false,
+            &detail
+        ));
+        build_finish_steps(
+            &mut guidance,
+            &FinishStepsParams {
+                bone_id: "bn-1",
+                bead_title: "t",
+                project: "edict",
+                workspace: "frost-castle",
+                merge_target: None,
+                review_id: Some("cr-123"),
+                no_merge: false,
+                agent: "edict-dev",
+            },
+        );
+        // th-hnqhr5: the clean check runs before anything is filed or resolved.
+        assert!(guidance.steps[0].contains("git status --porcelain"));
+        assert!(guidance.steps[1].contains("bn create"));
+        assert!(guidance.steps[1].contains("-- th-1abc"));
+        // The review log is recorded (and committed) after the threads resolve.
+        let record = guidance
+            .steps
+            .iter()
+            .position(|s| s.contains("seal reviews mark-merged"))
+            .unwrap();
+        assert!(record > 1);
+
+        // --no-merge records nothing here, so no clean check is added.
+        let mut no_merge = ProtocolGuidance::new("finish");
+        assert!(add_follow_up_step(
+            &mut no_merge,
+            "frost-castle",
+            "cr-123",
+            "bn-1",
+            true,
+            &detail
+        ));
+        assert!(no_merge.steps[0].contains("bn create"));
+
+        // A malformed thread id blocks finish instead of dropping the threads.
+        detail.open_threads[0].thread_id = "--all".into();
+        let mut bad = ProtocolGuidance::new("finish");
+        assert!(!add_follow_up_step(
+            &mut bad,
+            "frost-castle",
+            "cr-123",
+            "bn-1",
+            false,
+            &detail
+        ));
+        assert_eq!(bad.status, ProtocolStatus::Blocked);
+        assert_eq!(bad.steps, Vec::<String>::new());
+
+        detail.open_threads.clear();
+        let mut none = ProtocolGuidance::new("finish");
+        assert!(add_follow_up_step(
+            &mut none,
+            "frost-castle",
+            "cr-123",
+            "bn-1",
+            false,
+            &detail
+        ));
+        assert_eq!(none.steps, Vec::<String>::new());
     }
 }

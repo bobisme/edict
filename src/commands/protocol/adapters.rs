@@ -179,6 +179,21 @@ pub struct ReviewDetail {
     pub votes: Vec<ReviewVote>,
     #[serde(default)]
     pub open_thread_count: usize,
+    /// Unresolved threads, filled from the response's sibling `threads` array
+    /// (see [`ReviewDetailResponse::into_detail`]), not from `review` itself.
+    #[serde(skip)]
+    pub open_threads: Vec<OpenThread>,
+}
+
+/// An unresolved review thread: where it is, not what it says.
+///
+/// Deliberately carries no comment text. Callers put these fields into shell
+/// steps and bone descriptions, and reviewer prose has no place there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenThread {
+    pub thread_id: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -204,14 +219,49 @@ impl ReviewVote {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ReviewThread {
     pub thread_id: String,
-    #[serde(default)]
+    /// Seal writes `file_path`; `file` is kept for older fixtures.
+    #[serde(default, alias = "file_path")]
     pub file: Option<String>,
-    #[serde(default)]
+    /// Seal writes `selection_start`; `line` is kept for older fixtures.
+    #[serde(default, alias = "selection_start")]
     pub line: Option<u32>,
     #[serde(default)]
     pub resolved: bool,
+    /// Seal's thread status (`open` or `resolved`), when present.
+    #[serde(default)]
+    pub status: Option<String>,
     #[serde(default)]
     pub comments: Vec<ReviewComment>,
+}
+
+impl ReviewThread {
+    /// Whether the thread is still open. Seal's `status` wins over the legacy
+    /// `resolved` flag; an unknown status counts as open.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.status
+            .as_deref()
+            .map_or(!self.resolved, |s| s != "resolved")
+    }
+}
+
+impl ReviewDetailResponse {
+    /// The review detail, with its unresolved threads attached.
+    #[must_use]
+    pub fn into_detail(self) -> ReviewDetail {
+        let mut detail = self.review;
+        detail.open_threads = self
+            .threads
+            .into_iter()
+            .filter(ReviewThread::is_open)
+            .map(|t| OpenThread {
+                thread_id: t.thread_id,
+                file: t.file,
+                line: t.line,
+            })
+            .collect();
+        detail
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -628,5 +678,36 @@ mod tests {
         };
         assert!(claim.bone_ids().is_empty());
         assert!(claim.workspace_names().is_empty());
+    }
+
+    #[test]
+    fn into_detail_keeps_only_open_threads_from_real_seal_shape() {
+        let json = r#"{
+            "review": {"review_id": "cr-1", "status": "approved", "open_thread_count": 2,
+                       "votes": [{"reviewer": "p-security", "vote": "lgtm"}]},
+            "threads": [
+                {"thread_id": "th-a", "file_path": "src/a.rs", "selection_start": 7, "status": "open"},
+                {"thread_id": "th-b", "file_path": "src/b.rs", "selection_start": 9, "status": "resolved"},
+                {"thread_id": "th-c", "file": "src/c.rs", "line": 1, "resolved": false},
+                {"thread_id": "th-d", "resolved": true}
+            ]
+        }"#;
+        let resp: ReviewDetailResponse = serde_json::from_str(json).unwrap();
+        let detail = resp.into_detail();
+        assert_eq!(
+            detail.open_threads,
+            vec![
+                OpenThread {
+                    thread_id: "th-a".into(),
+                    file: Some("src/a.rs".into()),
+                    line: Some(7)
+                },
+                OpenThread {
+                    thread_id: "th-c".into(),
+                    file: Some("src/c.rs".into()),
+                    line: Some(1)
+                },
+            ]
+        );
     }
 }

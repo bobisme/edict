@@ -204,6 +204,12 @@ Follow `.agents/edict/security-review.md`; verify the actual Seal vote after
 Agentbus reports completion. Timeouts, blocked sessions, and unavailable
 Agentbus are blockers, never implicit approval.
 
+The reviewer blocks only on high/critical findings, regressions, and blockers
+whose fix does not work. Medium/low threads stay open; `edict protocol finish`
+files them as one follow-up bone. Re-reviews are delta reviews bounded by round
+(`edict protocol review-round`, read from the Seal event log). See the
+template's Review policy section (`src/templates/docs/security-review.md`).
+
 ### `edict run responder` — Universal Message Router
 
 THE single entrypoint for all project channel messages. Routes based on `!` prefixes, maintains conversation context across turns, and can escalate to dev-loop mid-conversation.

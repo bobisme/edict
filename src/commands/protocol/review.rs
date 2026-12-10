@@ -791,6 +791,7 @@ mod tests {
             change_id: None,
             votes: vec![],
             open_thread_count,
+            open_threads: Vec::new(),
         }
     }
 

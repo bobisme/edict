@@ -470,6 +470,7 @@ mod tests {
             change_id: None,
             votes,
             open_thread_count: 0,
+            open_threads: Vec::new(),
         }
     }
 

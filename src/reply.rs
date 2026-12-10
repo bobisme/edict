@@ -198,10 +198,14 @@ pub fn review_recipe(ask: ReviewAsk, agent: &str, project: &str, indent: &str) -
   Do not use an @mention or scan for another pending review.
 - Agentbus done + a real Seal vote from `{project}-security` on this review is required before
   continuing. Confirm it with `maw exec $WS -- seal review <review-id> --format json`.
-  LGTM -> continue to finish in THIS iteration. BLOCKED -> fix the threads now, retarget the
-  review to the fixed commits (`maw exec $WS -- seal reviews retarget <review-id> --agent
-  {agent}` — `seal reviews request` alone leaves the review's target commit pinned at the old,
-  pre-fix anchor), then re-request the same review with a NEW Rite anchor.
+  LGTM -> continue to finish in THIS iteration; open risk:medium/low threads are follow-ups that
+  `edict protocol finish` files as one bone, not blockers. BLOCKED -> fix the threads now: fix a
+  pattern once at the guard with a shared helper (not only the reported site), add the
+  reproducer as a regression test, list every call site you audited in your thread replies, and
+  dispute on the thread any blocker that is not really risk:high. Retarget the review to the
+  fixed commits (`maw exec $WS -- seal reviews retarget <review-id> --agent {agent}` — `seal
+  reviews request` alone leaves the review's target commit pinned at the old, pre-fix anchor),
+  then re-request the same review with a NEW Rite anchor.
 - Agentbus unresolved, blocked, unavailable, or timeout: snapshot and terminate the named Vessel
   session, then post one anchored `task-blocked` message and record it on the bone. Release
   `review://{project}/<review-id>` only after teardown succeeds; otherwise retain the claim and

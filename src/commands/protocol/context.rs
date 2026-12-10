@@ -292,7 +292,24 @@ impl ProtocolContext {
         ])?;
         let review_resp: ReviewDetailResponse = serde_json::from_str(&output)
             .map_err(|e| ContextError::ParseFailed(format!("review {review_id}: {e}")))?;
-        Ok(review_resp.review)
+        Ok(review_resp.into_detail())
+    }
+
+    /// Read a review's raw Seal event log from `workspace`:
+    /// `maw exec <ws> -- cat .seal/reviews/<id>/events.jsonl`.
+    ///
+    /// Seal keeps one append-only log per review in the workspace's `.seal/`.
+    /// `seal review --format json` shows only each reviewer's latest vote, so
+    /// anything that needs the vote history (the review round) reads this.
+    ///
+    /// # Errors
+    ///
+    /// Returns error if the ids are invalid or the log cannot be read.
+    pub fn review_event_log(review_id: &str, workspace: &str) -> Result<String, ContextError> {
+        Self::validate_review_id(review_id)?;
+        Self::validate_workspace_name(workspace)?;
+        let path = format!(".seal/reviews/{review_id}/events.jsonl");
+        Self::run_subprocess(&["maw", "exec", workspace, "--", "cat", "--", &path])
     }
 
     /// Fetch the full `seal diff <id> --format json` summary for `review_id`.
