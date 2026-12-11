@@ -220,10 +220,10 @@ pub fn execute(
         .map(|role| format!("{project}-{role}"))
         .collect();
     let review_enabled = config.review.enabled && !required_reviewers.is_empty();
+    let mut approved: Option<ApprovedReview> = None;
 
-    if review_enabled
-        && !force
-        && check_review_gate(
+    if review_enabled && !force {
+        match check_review_gate(
             &mut guidance,
             &ctx,
             workspace,
@@ -231,9 +231,10 @@ pub fn execute(
             &required_reviewers,
             &mut merge_target,
             format,
-        )?
-    {
-        return Ok(());
+        )? {
+            ReviewGate::Stop => return Ok(()),
+            ReviewGate::Proceed(review) => approved = review,
+        }
     }
 
     if check_conflict_gate(
@@ -246,11 +247,34 @@ pub fn execute(
         return Ok(());
     }
 
+    // The review the gate approved is the one the steps record and file from.
+    let review_id = approved.as_ref().map_or_else(
+        || {
+            review_enabled
+                .then(|| find_review_id(&ctx, workspace, bone_id.as_deref()))
+                .flatten()
+        },
+        |review| Some(review.review_id.clone()),
+    );
+    if force && review_id.is_some() {
+        guidance.diagnostic(
+            "Forced merge skips the review gate, so open review threads are not filed \
+             as a follow-up bone. Check them with `seal review` before merging."
+                .to_string(),
+        );
+    }
+    let Ok(follow_up) = follow_up_step(
+        &mut guidance,
+        workspace,
+        bone_id.as_deref(),
+        approved.as_ref(),
+    ) else {
+        print_guidance(&guidance, format)?;
+        return Ok(());
+    };
+
     // All preconditions met — build merge steps
     guidance.status = ProtocolStatus::Ready;
-    let review_id = review_enabled
-        .then(|| find_review_id(&ctx, workspace, bone_id.as_deref()))
-        .flatten();
 
     build_merge_steps(
         &mut guidance,
@@ -261,6 +285,7 @@ pub fn execute(
             merge_target: merge_target.as_deref(),
             bone_id: bone_id.as_deref(),
             review_id: review_id.as_deref(),
+            follow_up: follow_up.as_deref(),
             push_main: config.push_main,
             agent: ctx.agent(),
         },
@@ -487,9 +512,68 @@ pub(super) const STALE_APPROVAL_ADVICE: &str = "Retarget the review to this comm
      retarget` moves it and requires fresh votes. Only pass --allow-stale-approval when the \
      new commits are provably outside what was reviewed.";
 
+/// The review the merge gate approved, with the threads it left open.
+struct ApprovedReview {
+    review_id: String,
+    open_threads: Vec<adapters::OpenThread>,
+}
+
+/// The step that files an approved review's open threads as one follow-up
+/// bone, if any are open (bn-w8z0).
+///
+/// Under the severity gate an LGTM may leave `risk:medium`/`risk:low` threads
+/// open. `protocol finish` files them, but a merge reached without finish (the
+/// lead closed the bone first, or a later round opened new threads) would
+/// otherwise mark the review merged with the threads untracked. After finish
+/// ran, the threads are resolved and this adds nothing.
+///
+/// `Err` means the guidance is blocked: the threads cannot be filed, so the
+/// merge must not drop them.
+fn follow_up_step(
+    guidance: &mut ProtocolGuidance,
+    workspace: &str,
+    bone_id: Option<&str>,
+    approved: Option<&ApprovedReview>,
+) -> Result<Option<String>, ()> {
+    let Some(review) = approved.filter(|r| !r.open_threads.is_empty()) else {
+        return Ok(None);
+    };
+    let review_id = &review.review_id;
+    let count = review.open_threads.len();
+    // The gate finds a review only through its bone, so this is unreachable
+    // today; fail closed rather than merge past the threads.
+    let Some(bone_id) = bone_id else {
+        guidance.blocked(format!(
+            "review {review_id} is approved with {count} open thread(s) but no bone is bound \
+             to workspace {workspace} to link a follow-up to. File or resolve them first."
+        ));
+        return Err(());
+    };
+    match shell::follow_up_cmd(workspace, review_id, bone_id, &review.open_threads) {
+        Ok(step) => {
+            guidance.diagnostic(format!(
+                "Review {review_id} is approved with {count} open non-blocking thread(s); \
+                 filing them as one follow-up bone before merging."
+            ));
+            Ok(Some(step))
+        }
+        Err(e) => {
+            guidance.blocked(format!("review {review_id}: {e}"));
+            Err(())
+        }
+    }
+}
+
+/// What the review gate decided.
+enum ReviewGate {
+    /// Guidance was printed; the caller stops.
+    Stop,
+    /// Continue, with the approved review when one was found.
+    Proceed(Option<ApprovedReview>),
+}
+
 /// Check the review gate. Only called when review is enabled and not forced.
-/// Returns `Ok(true)` when the caller should stop (guidance was printed),
-/// `Ok(false)` to continue. May update `merge_target` from the review detail.
+/// May update `merge_target` from the review detail.
 fn check_review_gate(
     guidance: &mut ProtocolGuidance,
     ctx: &ProtocolContext,
@@ -498,14 +582,14 @@ fn check_review_gate(
     required_reviewers: &[String],
     merge_target: &mut Option<String>,
     format: OutputFormat,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<ReviewGate> {
     if let Some((review_id, review_detail)) =
         bone_id.and_then(|id| ctx.find_review_for_bone(workspace, id))
     {
         if merge_target.is_none() {
             merge_target.clone_from(&review_detail.change_id);
         }
-        return evaluate_found_review(
+        if evaluate_found_review(
             guidance,
             ctx,
             workspace,
@@ -513,16 +597,27 @@ fn check_review_gate(
             &review_detail,
             required_reviewers,
             format,
-        );
+        )? {
+            return Ok(ReviewGate::Stop);
+        }
+        return Ok(ReviewGate::Proceed(Some(ApprovedReview {
+            review_id,
+            open_threads: review_detail.open_threads,
+        })));
     }
-    handle_missing_review(
+    let stop = handle_missing_review(
         guidance,
         workspace,
         bone_id,
         required_reviewers,
         ctx.agent(),
         format,
-    )
+    )?;
+    Ok(if stop {
+        ReviewGate::Stop
+    } else {
+        ReviewGate::Proceed(None)
+    })
 }
 
 /// Evaluate a review that was found for this bone, including the
@@ -763,6 +858,8 @@ struct MergeStepsParams<'a> {
     merge_target: Option<&'a str>,
     bone_id: Option<&'a str>,
     review_id: Option<&'a str>,
+    /// Files the approved review's open threads; see [`follow_up_step`].
+    follow_up: Option<&'a str>,
     push_main: bool,
     /// The resolved agent name the printed commands act as.
     agent: &'a str,
@@ -778,6 +875,7 @@ fn build_merge_steps(guidance: &mut ProtocolGuidance, params: &MergeStepsParams)
         merge_target,
         bone_id,
         review_id,
+        follow_up,
         push_main,
         agent,
     } = *params;
@@ -786,7 +884,13 @@ fn build_merge_steps(guidance: &mut ProtocolGuidance, params: &MergeStepsParams)
 
     // 1. Record the review in the workspace. The merge destroys the
     //    workspace, so this is the last point where the log can be committed.
+    //    Open threads are filed first, after a clean check (as finish orders
+    //    it), so `mark-merged` and the committed log include the resolutions.
     if let Some(rid) = review_id {
+        if let Some(step) = follow_up {
+            steps.push(shell::seal_clean_check_cmd(workspace, rid));
+            steps.push(step.to_string());
+        }
         steps.extend(shell::seal_record_cmds(workspace, rid));
     }
 
@@ -1120,6 +1224,7 @@ mod tests {
                 merge_target: None,
                 bone_id: Some("bd-abc"),
                 review_id: Some("cr-123"),
+                follow_up: None,
                 push_main: true,
                 agent: "edict-dev",
             },
@@ -1192,6 +1297,109 @@ mod tests {
     /// The merge destroys the workspace, so every review step must run in the
     /// workspace before it. Run after, `mark-merged` hits a missing workspace
     /// and the review log never reaches trunk.
+    fn approved_with(threads: &[&str]) -> ApprovedReview {
+        ApprovedReview {
+            review_id: "cr-123".to_string(),
+            open_threads: threads
+                .iter()
+                .map(|id| adapters::OpenThread {
+                    thread_id: (*id).to_string(),
+                    file: Some("src/lib.rs".to_string()),
+                    line: Some(7),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn follow_up_step_files_open_threads_of_the_approved_review() {
+        let mut guidance = ProtocolGuidance::new("merge");
+        let approved = approved_with(&["th-abc1", "th-def2"]);
+        let step = follow_up_step(
+            &mut guidance,
+            "frost-castle",
+            Some("bd-abc"),
+            Some(&approved),
+        )
+        .expect("filing builds")
+        .expect("open threads produce a step");
+        assert!(step.contains("bn create"));
+        assert!(step.contains("seal threads resolve"));
+        assert!(step.contains("-- th-abc1 th-def2"));
+        assert!(step.contains("bd-abc"));
+        assert!(guidance.diagnostics.iter().any(|d| d.contains(
+            "Review cr-123 is approved with 2 open non-blocking thread(s); filing them as one \
+             follow-up bone before merging."
+        )));
+        assert_ne!(guidance.status, ProtocolStatus::Blocked);
+    }
+
+    #[test]
+    fn follow_up_step_adds_nothing_without_open_threads() {
+        // After `finish` filed them, the threads are resolved: no second bone.
+        let mut guidance = ProtocolGuidance::new("merge");
+        let approved = approved_with(&[]);
+        assert_eq!(
+            follow_up_step(
+                &mut guidance,
+                "frost-castle",
+                Some("bd-abc"),
+                Some(&approved)
+            ),
+            Ok(None)
+        );
+        // Forced or review-less merges have no approved review to file from.
+        assert_eq!(
+            follow_up_step(&mut guidance, "frost-castle", Some("bd-abc"), None),
+            Ok(None)
+        );
+        assert_eq!(guidance.diagnostics, Vec::<String>::new());
+    }
+
+    #[test]
+    fn follow_up_step_blocks_instead_of_dropping_threads() {
+        let approved = approved_with(&["th-abc1"]);
+        let mut guidance = ProtocolGuidance::new("merge");
+        assert!(follow_up_step(&mut guidance, "frost-castle", None, Some(&approved)).is_err());
+        assert_eq!(guidance.status, ProtocolStatus::Blocked);
+
+        let bad = approved_with(&["--all"]);
+        let mut guidance = ProtocolGuidance::new("merge");
+        assert!(follow_up_step(&mut guidance, "frost-castle", Some("bd-abc"), Some(&bad)).is_err());
+        assert_eq!(guidance.status, ProtocolStatus::Blocked);
+    }
+
+    #[test]
+    fn test_build_merge_steps_files_follow_ups_before_recording_review() {
+        let mut guidance = ProtocolGuidance::new("merge");
+        build_merge_steps(
+            &mut guidance,
+            &MergeStepsParams {
+                workspace: "frost-castle",
+                project: "myproject",
+                message: "feat: add login flow",
+                merge_target: None,
+                bone_id: Some("bd-abc"),
+                review_id: Some("cr-123"),
+                follow_up: Some("FOLLOW-UP-STEP"),
+                push_main: false,
+                agent: "edict-dev",
+            },
+        );
+        let steps = &guidance.steps;
+        let pos = |needle: &str| {
+            steps
+                .iter()
+                .position(|s| s.contains(needle))
+                .unwrap_or_else(|| panic!("no step contains {needle:?}: {steps:#?}"))
+        };
+        let first_clean = pos("git status --porcelain");
+        let follow_up = pos("FOLLOW-UP-STEP");
+        let mark = pos("seal reviews mark-merged cr-123");
+        let merge = pos("maw ws merge frost-castle");
+        assert!(first_clean < follow_up && follow_up < mark && mark < merge);
+    }
+
     #[test]
     fn test_build_merge_steps_records_review_before_merge() {
         let mut guidance = ProtocolGuidance::new("merge");
@@ -1204,6 +1412,7 @@ mod tests {
                 merge_target: None,
                 bone_id: Some("bd-abc"),
                 review_id: Some("cr-123"),
+                follow_up: None,
                 push_main: false,
                 agent: "edict-dev",
             },
@@ -1249,6 +1458,7 @@ mod tests {
                 merge_target: None,
                 bone_id: None,
                 review_id: None,
+                follow_up: None,
                 push_main: false, // push_main = false
                 agent: "edict-dev",
             },
@@ -1310,6 +1520,7 @@ mod tests {
                 merge_target: Some("ch-123"),
                 bone_id: Some("bd-abc"),
                 review_id: None,
+                follow_up: None,
                 push_main: false,
                 agent: "edict-dev",
             },
@@ -1535,6 +1746,7 @@ mod tests {
                 merge_target: None,
                 bone_id: Some("bd-abc"),
                 review_id: Some("cr-123"),
+                follow_up: None,
                 push_main: false,
                 agent: "edict-dev",
             },

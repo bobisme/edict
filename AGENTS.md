@@ -206,7 +206,8 @@ Agentbus are blockers, never implicit approval.
 
 The reviewer blocks only on high/critical findings, regressions, and blockers
 whose fix does not work. Medium/low threads stay open; `edict protocol finish`
-files them as one follow-up bone. Re-reviews are delta reviews bounded by round
+files them as one follow-up bone, and `edict protocol merge` files any still
+open at merge (or blocks if it cannot). Re-reviews are delta reviews bounded by round
 (`edict protocol review-round`, read from the Seal event log). See the
 template's Review policy section (`src/templates/docs/security-review.md`).
 `edict review-stats` measures the loop from Seal event logs (rounds, time per

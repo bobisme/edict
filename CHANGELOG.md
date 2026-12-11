@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.33.1] - 2026-12-11
+
+### Fixed
+
+- `edict protocol merge` no longer drops an approved review's open non-blocking threads (bn-w8z0). Only `edict protocol finish` filed them as a follow-up bone, so a merge reached without finish marked the review merged and left the threads untracked. That happens when a lead closes the bone with `bn done` before merging, or when a later review round opens new threads after a worker's `finish --no-merge`. Merge now files them the same way, after the clean check and before `mark-merged`. When finish already filed them, merge adds nothing. A malformed thread id or too many threads blocks the merge. `--force` skips the review gate, files nothing and says so.
+
 ## [0.33.0] - 2026-12-11
 
 ### Changed
