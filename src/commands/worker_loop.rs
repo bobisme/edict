@@ -1092,7 +1092,7 @@ mod tests {
         assert!(prompt.contains("ASK AND WAIT"));
         assert!(prompt.contains("security-review.md"));
         assert!(
-            prompt.contains("--model gpt-6-sol -c daybreak=true -c model_reasoning_effort=xhigh")
+            prompt.contains("--model gpt-6-sol -c daybreak=true -c model_reasoning_effort=high")
         );
         assert!(prompt.contains("Do NOT auto-retry"));
     }

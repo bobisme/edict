@@ -31,7 +31,7 @@ can still invoke `edict run responder`.
 Security review has no ambient Rite hook. The author starts one named Vessel
 Codex session for the exact Seal review using
 `.agents/edict/security-review.md` and watches it through Agentbus. Launch Codex
-with `--model gpt-6-sol -c daybreak=true -c model_reasoning_effort=xhigh` for
+with `--model gpt-6-sol -c daybreak=true -c model_reasoning_effort=high` for
 security reviews, whether through Vessel or directly.
 
 `edict run responder` routes messages based on `!` prefixes:

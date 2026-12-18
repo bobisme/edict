@@ -50,11 +50,11 @@ fi
 
 ## Launch contract
 
-Use `gpt-6-sol` with Daybreak enabled and `xhigh` reasoning for every security
+Use `gpt-6-sol` with Daybreak enabled and `high` reasoning for every security
 review. Pass the same Codex flags when launching through Vessel or directly:
 
 ```bash
-codex --model gpt-6-sol -c daybreak=true -c model_reasoning_effort=xhigh \
+codex --model gpt-6-sol -c daybreak=true -c model_reasoning_effort=high \
   --sandbox workspace-write --ask-for-approval never
 ```
 
@@ -82,7 +82,7 @@ vessel spawn --name "$session" \
   --env "AGENT=$reviewer" \
   --env "RITE_AGENT=$reviewer" \
   --env "EDICT_PROJECT=$EDICT_PROJECT" \
-  -- codex --model gpt-6-sol -c daybreak=true -c model_reasoning_effort=xhigh \
+  -- codex --model gpt-6-sol -c daybreak=true -c model_reasoning_effort=high \
     --sandbox workspace-write --ask-for-approval never
 
 # A first-use directory trust dialog consumes ordinary input. Clear it before
