@@ -109,11 +109,10 @@ When edict updates, run `edict sync` to pull the latest workflow doc changes.
 
 ## Agent loops
 
-Agents are spawned automatically via rite hooks when messages arrive on project channels. The spawn chain:
-
-```
-message → rite hook → vessel spawn → edict run responder → edict run dev-loop
-```
+Project channel messages no longer start agents automatically. `edict sync`
+removes the current project's `edict:<project>:responder` hook when its owner
+is `edict`. Preview removals with `edict sync --dry-run`. Custom hooks and
+unnamed legacy hooks are left in place.
 
 Agent loops are built-in Rust subcommands of the `edict` binary:
 
@@ -122,8 +121,6 @@ Agent loops are built-in Rust subcommands of the `edict` binary:
 - **`edict run worker-loop`** — Worker. Sequential: triage → start → work → review → finish.
 - **`edict run triage`** — Token-efficient triage. Wraps `bv --robot-triage` with scannable output.
 - **`edict run iteration-start`** — Combined status snapshot. Aggregates inbox, bones, reviews, claims.
-
-No manual agent management needed — send a message to a project channel and the hook chain handles the rest.
 
 ## Ecosystem
 

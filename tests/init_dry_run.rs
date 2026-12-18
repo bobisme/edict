@@ -186,7 +186,6 @@ fn init_dry_run_lists_every_action_and_changes_nothing() {
 
     let project = sb.project.canonicalize().expect("canon");
     let home = sb.home.canonicalize().expect("canon");
-    let description = format!("edict:{name}:responder");
     for expected in [
         "Would change:".to_string(),
         // Project files.
@@ -207,12 +206,6 @@ fn init_dry_run_lists_every_action_and_changes_nothing() {
         format!("run      maw init  (in {})", project.display()),
         format!("run      seal init  (in {})", project.display()),
         "run      rite send --agent dry-init-proj-dev projects".to_string(),
-        // The rite hook.
-        format!("hook     {description} (create)"),
-        format!("channel: {name}"),
-        format!("cwd:     {}", project.display()),
-        "command: vessel spawn".to_string(),
-        "edict run responder".to_string(),
         // The commit.
         "run      git add -A".to_string(),
         "run      git commit -m chore: initialize edict v".to_string(),
@@ -232,12 +225,8 @@ fn init_dry_run_lists_every_action_and_changes_nothing() {
     assert!(sb.project.join("AGENTS.md").exists());
     assert!(sb.project.join(".edict.toml").exists());
     assert!(sb.home.join(".claude/settings.json").exists());
-    assert!(
-        sb.hooks()
-            .iter()
-            .any(|h| h["description"].as_str() == Some(description.as_str())),
-        "real init should register the hook the dry-run planned"
-    );
+    assert!(sb.hooks().is_empty());
+    assert!(!stdout.contains("edict run responder"));
     assert!(
         run_git(&sb.project, &["log", "--oneline"]).contains("chore: initialize edict"),
         "real init should commit"

@@ -1,24 +1,4 @@
-//! Hermetic test: `edict init` and `edict sync` must register rite hooks
-//! *only* inside `RITE_DATA_DIR`.
-//!
-//! rite resolves its data directory from `RITE_DATA_DIR` first (see
-//! `rite/src/core/project.rs::data_dir()`), falling back to XDG dirs and then
-//! `$HOME/.local/share/rite`. edict spawns `rite` (and `bn`, `maw`, `seal`,
-//! `vessel`) as subprocesses via `crate::subprocess::Tool`, which never calls
-//! `env_clear`/`env_remove` and never overrides `RITE_DATA_DIR`/`HOME`, so a
-//! child process should always see whatever the parent `edict` process saw.
-//!
-//! This test proves that end to end: it points `RITE_DATA_DIR` at a tempdir
-//! and `HOME` (plus the XDG dirs) at a *different*, sentinel tempdir, runs
-//! `edict init` then `edict sync` against a throwaway project, and asserts
-//! that the router hook rite registers landed in `RITE_DATA_DIR` — and that
-//! nothing was ever created under the sentinel `HOME`'s default rite
-//! location (`~/.local/share/rite`), which is where a dropped `RITE_DATA_DIR`
-//! would leak to.
-//!
-//! It talks only to a sandboxed `RITE_DATA_DIR`; it never touches the
-//! machine's real rite data directory.
-
+//! Verify that init, sync and hooks install leave the sandbox hook list empty.
 use std::path::Path;
 use std::process::Command;
 
@@ -26,12 +6,6 @@ use assert_cmd::Command as AssertCommand;
 
 mod common;
 
-/// Report whether the `rite` binary is on `PATH`.
-///
-/// The hermetic hook-registration proof is meaningless without a real
-/// `rite` to register hooks with, so the test skips (rather than fails)
-/// when it's absent — e.g. a minimal CI image that doesn't ship the
-/// companion tools.
 fn rite_available() -> bool {
     Command::new("rite")
         .arg("--version")
@@ -78,10 +52,10 @@ impl SandboxEnv {
 }
 
 #[test]
-fn init_and_sync_register_rite_hooks_only_in_rite_data_dir() {
+fn init_sync_and_install_leave_rite_hooks_empty() {
     if !rite_available() {
         println!(
-            "skipping init_and_sync_register_rite_hooks_only_in_rite_data_dir: \
+            "skipping init_sync_and_install_leave_rite_hooks_empty: \
              `rite` not found on PATH"
         );
         return;
@@ -160,7 +134,13 @@ fn init_and_sync_register_rite_hooks_only_in_rite_data_dir() {
         String::from_utf8_lossy(&sync_output.stderr)
     );
 
-    // --- Assert: the hook landed in the sandboxed RITE_DATA_DIR ---
+    let mut install = AssertCommand::cargo_bin("edict").unwrap();
+    sandbox.apply(&mut install);
+    install
+        .current_dir(&project_dir)
+        .args(["hooks", "install"])
+        .assert()
+        .success();
     let mut list_cmd = Command::new("rite");
     sandbox.apply_std(&mut list_cmd);
     list_cmd.args(["hooks", "list", "--format", "json"]);
@@ -178,22 +158,7 @@ fn init_and_sync_register_rite_hooks_only_in_rite_data_dir() {
         .as_array()
         .expect("rite hooks list JSON should have a hooks array");
 
-    // Not vacuous: prove a hook for *this* project actually exists, not
-    // just that the array is non-empty.
-    let expected_description = format!("edict:{project_name}:responder");
-    let matching = hooks
-        .iter()
-        .filter(|h| h["description"].as_str() == Some(expected_description.as_str()))
-        .count();
-    assert!(
-        matching > 0,
-        "expected a rite hook with description {expected_description:?} in the sandboxed \
-         RITE_DATA_DIR, found hooks: {stdout}"
-    );
-    assert!(
-        !hooks.is_empty(),
-        "sandboxed RITE_DATA_DIR should contain at least one hook after init+sync"
-    );
+    assert!(hooks.is_empty(), "unexpected hooks: {stdout}");
 
     // --- Assert: nothing leaked to the sentinel HOME's default rite location ---
     let leak_path = sandbox.sentinel_leak_path();

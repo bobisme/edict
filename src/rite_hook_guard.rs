@@ -252,6 +252,17 @@ pub fn guard_channel_send(
     cwd: &Path,
     allow_live_hooks: bool,
 ) -> bool {
+    guard_live_change(fx, description, cwd, allow_live_hooks)
+}
+
+/// Protect announcements and hook cleanup in throwaway projects.
+#[must_use]
+pub fn guard_live_change(
+    fx: &Effects,
+    description: &str,
+    cwd: &Path,
+    allow_live_hooks: bool,
+) -> bool {
     let canon_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
     let roots = default_temp_roots();
     let decision = decide(&canon_cwd, &roots, rite_data_dir_is_set(), allow_live_hooks);
@@ -275,7 +286,7 @@ fn channel_send_outcome(decision: Decision, fx: &Effects, description: &str) -> 
         Decision::Refuse => {
             eprintln!(
                 "Skipping {description}: project is under a temp dir and RITE_DATA_DIR is \
-                 unset (pass --allow-live-hooks to send anyway, or set RITE_DATA_DIR to a \
+                 unset (pass --allow-live-hooks to proceed, or set RITE_DATA_DIR to a \
                  sandbox directory)"
             );
             false

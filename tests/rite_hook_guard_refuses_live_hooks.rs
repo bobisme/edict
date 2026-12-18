@@ -1,43 +1,4 @@
-//! Integration test: `edict init` refuses to register a *live* rite hook
-//! for a project rooted under the system temp directory when
-//! `RITE_DATA_DIR` is unset (see `src/rite_hook_guard.rs`).
-//!
-//! Unlike `hermetic_rite_hooks.rs`, this test leaves `RITE_DATA_DIR`
-//! *unset* on purpose — it's the guard's job to notice that and refuse,
-//! rather than silently register a hook against the machine's real rite
-//! data directory for what looks like a throwaway project.
-//!
-//! `HOME`/`XDG_DATA_HOME` are still pointed at a sentinel tempdir. This
-//! matters for two reasons:
-//!
-//! - rite's default data dir derives from `HOME`/`XDG_DATA_HOME` (see
-//!   `rite/src/core/project.rs::data_dir()`; confirmed empirically here by
-//!   running `rite doctor`/`rite hooks list` with a substituted `HOME` and
-//!   observing the printed/created path move with it). So if the guard were
-//!   ever silently broken, the resulting live hook would land in this
-//!   disposable sentinel directory, never in the real one.
-//! - it lets this test check, positively, that the sentinel's rite data
-//!   contains no hook after the refusal — not just that `edict init` failed
-//!   for some unrelated reason.
-//!
-//! One nuance: `edict init --tools rite` also sends a project-registration
-//! message to the `#projects` channel (`register_project_channel` in
-//! `src/commands/init.rs`), and its preliminary `rite hooks list` calls
-//! create rite's on-disk skeleton (state files) as a side effect. The
-//! `#projects` send is guarded the same way as the hook registration itself
-//! (`rite_hook_guard::guard_channel_send`), so it is expected to be skipped
-//! too — this file asserts that in
-//! `init_in_a_tempdir_without_rite_data_dir_refuses_hook_and_skips_projects_send`.
-//! The preliminary skeleton files are the only expected residue in the sentinel
-//! directory; what's asserted is the guard's actual job: no hook lands
-//! there, no message lands on `#projects`, `edict init` exits non-zero, and
-//! the failure message names `RITE_DATA_DIR`.
-//!
-//! `allow_live_hooks_flag_lets_a_tempdir_project_register_everywhere` proves
-//! the guard is non-vacuous the other way: with `--allow-live-hooks`, the
-//! same tempdir project registers both the hook and the `#projects` message
-//! in the sentinel data dir.
-
+//! A temporary project announces itself only with explicit permission. Neither path installs hooks.
 use std::path::Path;
 use std::process::Command;
 
@@ -45,12 +6,6 @@ use assert_cmd::Command as AssertCommand;
 
 mod common;
 
-/// Report whether the `rite` binary is on `PATH`.
-///
-/// Without a real `rite`, `edict init` never reaches the point of trying to
-/// register a hook (it silently skips when `rite hooks list` fails), so the
-/// test would be vacuous. Skip rather than fail, matching
-/// `hermetic_rite_hooks.rs`.
 fn rite_available() -> bool {
     Command::new("rite")
         .arg("--version")
@@ -115,10 +70,10 @@ fn message_count(sentinel: &SentinelEnv, channel: &str) -> usize {
 }
 
 #[test]
-fn init_in_a_tempdir_without_rite_data_dir_refuses_hook_and_skips_projects_send() {
+fn temp_project_skips_announcement() {
     if !rite_available() {
         println!(
-            "skipping init_in_a_tempdir_without_rite_data_dir_refuses_hook_and_skips_projects_send: \
+            "skipping temp_project_skips_announcement: \
              `rite` not found on PATH"
         );
         return;
@@ -163,9 +118,8 @@ fn init_in_a_tempdir_without_rite_data_dir_refuses_hook_and_skips_projects_send(
     let output = init_cmd.output().expect("run edict init");
 
     assert!(
-        !output.status.success(),
-        "edict init should have exited non-zero when the live-hook guard refused \
-         registration, but it exited successfully.\nstdout: {}\nstderr: {}",
+        output.status.success(),
+        "init should skip the announcement and succeed: {} {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -217,17 +171,11 @@ fn init_in_a_tempdir_without_rite_data_dir_refuses_hook_and_skips_projects_send(
     );
 }
 
-/// The other half of the guard: with `--allow-live-hooks`, a project rooted
-/// under the system temp directory registers both the router hook *and*
-/// the `#projects` message in the sentinel data dir. This proves the guard
-/// (and its `#projects`-send counterpart) actually gate something, rather
-/// than the previous test passing vacuously because nothing ever tries to
-/// register in the first place.
 #[test]
-fn allow_live_hooks_flag_lets_a_tempdir_project_register_everywhere() {
+fn allow_live_hooks_permits_only_the_announcement() {
     if !rite_available() {
         println!(
-            "skipping allow_live_hooks_flag_lets_a_tempdir_project_register_everywhere: \
+            "skipping allow_live_hooks_permits_only_the_announcement: \
              `rite` not found on PATH"
         );
         return;
@@ -279,7 +227,7 @@ fn allow_live_hooks_flag_lets_a_tempdir_project_register_everywhere() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    // --- Assert: the router hook landed in the sentinel's rite data ---
+    // --- Assert: no router hook landed in the sentinel's rite data ---
     let mut list_cmd = Command::new("rite");
     sentinel.apply_std(&mut list_cmd);
     list_cmd.args(["hooks", "list", "--format", "json"]);
@@ -295,11 +243,7 @@ fn allow_live_hooks_flag_lets_a_tempdir_project_register_everywhere() {
     let hooks = parsed["hooks"]
         .as_array()
         .expect("rite hooks list JSON should have a hooks array");
-    assert!(
-        !hooks.is_empty(),
-        "expected --allow-live-hooks to let the router hook register in the sentinel HOME, \
-         found none: {stdout}"
-    );
+    assert!(hooks.is_empty(), "unexpected hooks: {stdout}");
 
     // --- Assert: the #projects registration message landed too ---
     let projects_messages = message_count(&sentinel, "projects");

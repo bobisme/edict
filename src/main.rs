@@ -1,14 +1,4 @@
-mod commands;
-mod config;
-mod effects;
-mod error;
-mod hooks;
-mod layout;
-mod reply;
-mod rite_hook_guard;
-mod subprocess;
-mod telemetry;
-mod template;
+use edict::{commands, error, telemetry};
 
 use std::process::ExitCode;
 

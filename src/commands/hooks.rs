@@ -6,11 +6,9 @@ use anyhow::{Context, Result};
 use clap::Subcommand;
 use serde_json::json;
 
-use crate::config::Config;
 use crate::effects::Effects;
 use crate::error::ExitError;
 use crate::hooks::HookRegistry;
-use crate::subprocess::run_command;
 
 pub const PI_EDICT_HOOKS_EXTENSION: &str = include_str!("../templates/extensions/edict-hooks.ts");
 
@@ -18,13 +16,9 @@ pub const PI_EDICT_HOOKS_EXTENSION: &str = include_str!("../templates/extensions
 pub enum HooksCommand {
     /// Install/update global agent hooks in ~/.claude/settings.json
     Install {
-        /// Project root directory (for rite hook registration only)
-        #[arg(long)]
+        #[arg(long, hide = true)]
         project_root: Option<PathBuf>,
-        /// Allow registering live rite hooks for a project rooted under the
-        /// system temp directory (refused by default). Has no effect when
-        /// `RITE_DATA_DIR` is set.
-        #[arg(long)]
+        #[arg(long, hide = true)]
         allow_live_hooks: bool,
     },
     /// Remove global agent hooks from ~/.claude/settings.json
@@ -59,10 +53,7 @@ impl HooksCommand {
     /// Returns `Err` if the underlying install/uninstall/audit/run operation fails.
     pub fn execute(&self) -> anyhow::Result<()> {
         match self {
-            Self::Install {
-                project_root,
-                allow_live_hooks,
-            } => install_hooks(project_root.as_deref(), *allow_live_hooks),
+            Self::Install { .. } => install_hooks(),
             Self::Uninstall => uninstall_hooks(),
             Self::Audit {
                 project_root,
@@ -76,21 +67,8 @@ impl HooksCommand {
 }
 
 /// Install global agent hooks into ~/.claude/settings.json (and Pi extensions).
-///
-/// If `project_root` is provided, also registers the rite router hook.
-fn install_hooks(project_root: Option<&Path>, allow_live_hooks: bool) -> Result<()> {
+fn install_hooks() -> Result<()> {
     install_global_hooks(&Effects::apply())?;
-
-    // If in an Edict project, also register the rite router hook.
-    if let Some(root) = project_root {
-        let root = resolve_project_root(Some(root))?;
-        let config = load_config(&root)?;
-        register_rite_hooks(&root, &config, allow_live_hooks)?;
-    } else if let Ok(root) = resolve_project_root(None)
-        && let Ok(config) = load_config(&root)
-    {
-        register_rite_hooks(&root, &config, allow_live_hooks)?;
-    }
 
     println!("Hooks installed successfully");
     Ok(())
@@ -172,7 +150,7 @@ fn uninstall_hooks() -> Result<()> {
     Ok(())
 }
 
-fn audit_hooks(project_root: Option<&Path>, format: super::doctor::OutputFormat) -> Result<()> {
+fn audit_hooks(_project_root: Option<&Path>, format: super::doctor::OutputFormat) -> Result<()> {
     let home = dirs::home_dir().context("could not determine home directory")?;
     let mut issues = Vec::new();
 
@@ -208,16 +186,6 @@ fn audit_hooks(project_root: Option<&Path>, format: super::doctor::OutputFormat)
         }
     } else {
         issues.push("Missing ~/.claude/settings.json".to_string());
-    }
-
-    // Check rite hooks (if in a botbox project)
-    if let Some(root) = project_root
-        .and_then(|p| resolve_project_root(Some(p)).ok())
-        .or_else(|| resolve_project_root(None).ok())
-        && let Ok(config) = load_config(&root)
-        && config.tools.rite
-    {
-        check_rite_hooks(&root, &config, &mut issues);
     }
 
     match format {
@@ -281,31 +249,6 @@ fn run_hook(hook_name: &str, release: bool) -> Result<()> {
         }
         _ => Err(ExitError::Config(format!("unknown hook: {hook_name}")).into()),
     }
-}
-
-// --- Helper functions ---
-
-fn resolve_project_root(project_root: Option<&Path>) -> Result<PathBuf> {
-    let path = project_root.map_or_else(
-        || std::env::current_dir().expect("get cwd"),
-        std::path::Path::to_path_buf,
-    );
-    let canonical = path
-        .canonicalize()
-        .with_context(|| format!("resolving project root: {}", path.display()))?;
-    match crate::config::find_config_in_project(&canonical) {
-        Ok((_config_path, config_dir)) => Ok(config_dir),
-        Err(_) => anyhow::bail!(
-            "no .edict.toml or .botbox.toml found at {} or ws/default/ — is this an edict project?",
-            canonical.display()
-        ),
-    }
-}
-
-fn load_config(root: &Path) -> Result<Config> {
-    let (config_path, _config_dir) = crate::config::find_config_in_project(root)
-        .map_err(|_| ExitError::Config("no .edict.toml or .botbox.toml found".into()))?;
-    Config::load(&config_path)
 }
 
 /// Install global Claude Code hooks into ~/.claude/settings.json
@@ -419,180 +362,9 @@ fn is_botbox_hook_command(h: &serde_json::Value, name: &str) -> bool {
     )
 }
 
-/// Validates a name against `[a-z0-9][a-z0-9-]*` to prevent shell injection.
-fn validate_name(name: &str, label: &str) -> Result<()> {
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        || name.starts_with('-')
-    {
-        anyhow::bail!("invalid {label} {name:?}: must match [a-z0-9][a-z0-9-]*");
-    }
-    Ok(())
-}
-
-fn register_rite_hooks(root: &Path, config: &Config, allow_live_hooks: bool) -> Result<()> {
-    if !config.tools.rite {
-        return Ok(());
-    }
-
-    let channel = config.channel();
-    let project_name = &config.project.name;
-    let agent = config.default_agent();
-
-    validate_name(project_name, "project name")?;
-    validate_name(&channel, "channel name")?;
-    let env_inherit = crate::reply::hook_env_inherit();
-    let root_str = root.display().to_string();
-
-    register_router_hook(
-        config,
-        project_name,
-        &agent,
-        &channel,
-        &root_str,
-        env_inherit,
-        allow_live_hooks,
-    )
-}
-
-/// Register the claim-based router hook for the responder agent.
-fn register_router_hook(
-    config: &Config,
-    project_name: &str,
-    agent: &str,
-    channel: &str,
-    root_str: &str,
-    env_inherit: &str,
-    allow_live_hooks: bool,
-) -> Result<()> {
-    let router_claim = format!("agent://{project_name}-router");
-    let spawn_name = format!("{project_name}-router");
-    let description = format!("edict:{project_name}:responder");
-
-    let responder_memory_limit = config
-        .agents
-        .responder
-        .as_ref()
-        .and_then(|r| r.memory_limit.as_deref());
-
-    let mut router_args: Vec<&str> = vec![
-        "--agent",
-        agent,
-        "--channel",
-        channel,
-        "--claim",
-        &router_claim,
-        "--claim-owner",
-        agent,
-        "--cwd",
-        root_str,
-        "--ttl",
-        "600",
-        "--",
-        "vessel",
-        "spawn",
-        "--env-inherit",
-        env_inherit,
-    ];
-    if let Some(limit) = responder_memory_limit {
-        router_args.push("--memory-limit");
-        router_args.push(limit);
-    }
-    router_args.extend_from_slice(&[
-        "--name",
-        &spawn_name,
-        "--cwd",
-        root_str,
-        "--",
-        "edict",
-        "run",
-        "responder",
-    ]);
-
-    match crate::subprocess::ensure_rite_hook(&description, &router_args, allow_live_hooks) {
-        Ok((action, _)) => {
-            println!("Router hook {action} for #{channel}");
-            Ok(())
-        }
-        Err(e) if e.is::<crate::rite_hook_guard::LiveHookRefused>() => Err(e),
-        Err(e) => {
-            eprintln!("Warning: failed to register router hook: {e}");
-            Ok(())
-        }
-    }
-}
-
-fn check_rite_hooks(root: &Path, config: &Config, issues: &mut Vec<String>) {
-    let output = run_command("rite", &["hooks", "list", "--format", "json"], Some(root));
-
-    let hooks_data = output.map_or(None, |json| {
-        serde_json::from_str::<serde_json::Value>(&json).ok()
-    });
-
-    let Some(hooks_data) = hooks_data else {
-        issues.push("Failed to fetch rite hooks".to_string());
-        return;
-    };
-    let empty_vec = vec![];
-    let hooks = hooks_data["hooks"].as_array().unwrap_or(&empty_vec);
-
-    // Match on description, the one field edict controls and keeps stable.
-    // Earlier versions matched `condition.claim` / `condition.mention`, which
-    // are not the field names rite emits (`condition.pattern`, and an agent
-    // under a `mention_received` type), so both checks reported missing hooks
-    // whether or not they existed.
-    let name = &config.project.name;
-    if !has_hook(hooks, &format!("edict:{name}:responder")) {
-        issues.push(format!("Missing rite router hook (edict:{name}:responder)"));
-    }
-}
-
-/// Report whether a hook with this edict description is registered.
-fn has_hook(hooks: &[serde_json::Value], description: &str) -> bool {
-    hooks
-        .iter()
-        .any(|h| h["description"].as_str().is_some_and(|d| d == description))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn has_hook_matches_the_edict_description() {
-        // Shape as rite emits it: no `condition.claim`, no `condition.mention`.
-        let hooks = vec![json!({
-            "id": "hk-1",
-            "condition": {"type": "claim_available", "pattern": "agent://demo-dev"},
-            "description": "edict:demo:responder"
-        })];
-
-        assert!(has_hook(&hooks, "edict:demo:responder"));
-        assert!(!has_hook(&hooks, "edict:demo:reviewer-security"));
-        assert!(!has_hook(&hooks, "edict:other:responder"));
-        assert!(!has_hook(&[], "edict:demo:responder"));
-    }
-
-    #[test]
-    fn validate_name_accepts_valid() {
-        assert!(validate_name("botbox", "test").is_ok());
-        assert!(validate_name("my-project", "test").is_ok());
-        assert!(validate_name("a", "test").is_ok());
-        assert!(validate_name("project123", "test").is_ok());
-    }
-
-    #[test]
-    fn validate_name_rejects_invalid() {
-        assert!(validate_name("", "test").is_err());
-        assert!(validate_name("-starts-dash", "test").is_err());
-        assert!(validate_name("Has Uppercase", "test").is_err());
-        assert!(validate_name("has space", "test").is_err());
-        assert!(validate_name("$(inject)", "test").is_err());
-        assert!(validate_name("; rm -rf /", "test").is_err());
-        assert!(validate_name("name\nwith\nnewlines", "test").is_err());
-    }
 
     #[test]
     fn is_botbox_hook_entry_detects_edict_string_command() {

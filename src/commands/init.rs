@@ -116,15 +116,12 @@ pub struct InitArgs {
     #[arg(long)]
     pub project_root: Option<PathBuf>,
     /// Preview: list the files, global agent hooks, tool inits (bn/maw/seal),
-    /// rite hooks, seed bones and commit init would make, then exit 0 without
+    /// project announcement, seed bones and commit init would make, then exit 0 without
     /// changing anything. Prompts still run in interactive mode (they only
     /// gather choices); pair with --no-interactive for a scripted preview.
     #[arg(long)]
     pub dry_run: bool,
-    /// Allow registering live rite hooks for a project rooted under the
-    /// system temp directory (refused by default, since a hook there would
-    /// otherwise register against the real rite data directory for a
-    /// throwaway project). Has no effect when `RITE_DATA_DIR` is set.
+    /// Allow announcing a temporary project on #projects without `RITE_DATA_DIR`.
     #[arg(long)]
     pub allow_live_hooks: bool,
 }
@@ -236,8 +233,6 @@ impl InitArgs {
         sync_design_docs(fx, &agents_dir)?;
         fx.report("Copied design docs");
 
-        // Install global agent hooks (idempotent). The project's rite router
-        // hook is registered below by register_spawn_hooks.
         crate::commands::hooks::install_global_hooks(fx)
             .unwrap_or_else(|e| eprintln!("Warning: failed to install global hooks: {e}"));
 
@@ -284,26 +279,7 @@ impl InitArgs {
             }
         }
 
-        // Register rite hooks. This runs before the #projects registration
-        // send below: in apply mode a refused hook registration aborts init
-        // with `Err` (see `rite_hook_guard::guard`), and a throwaway project
-        // that isn't allowed to register a live hook shouldn't have already
-        // posted itself to the live #projects channel by the time that
-        // happens.
-        if choices.tools.contains(&"rite".to_string()) {
-            register_spawn_hooks(
-                fx,
-                &project_dir,
-                &choices.name,
-                &config,
-                self.allow_live_hooks,
-            )?;
-        }
-
-        // Register project on #projects channel (skip on re-init). Guarded
-        // the same way as the rite hooks above (see
-        // `rite_hook_guard::guard_channel_send`) — a refusal here only skips
-        // the send rather than failing init.
+        // Announce new projects only when channel sends are safe.
         if choices.tools.contains(&"rite".to_string()) && !is_reinit {
             register_project_channel(fx, &project_dir, &choices, self.allow_live_hooks);
         }
@@ -940,124 +916,6 @@ fn sync_design_docs(fx: &Effects, agents_dir: &Path) -> Result<()> {
     fx.write(&design_dir.join(".design-docs-version"), &version[..32])?;
 
     Ok(())
-}
-
-// sync_hooks removed — hooks are now installed globally via `edict hooks install`
-
-// --- Hook registration ---
-
-fn register_spawn_hooks(
-    fx: &Effects,
-    project_dir: &Path,
-    name: &str,
-    config: &Config,
-    allow_live_hooks: bool,
-) -> anyhow::Result<()> {
-    let abs_path = project_dir
-        .canonicalize()
-        .unwrap_or_else(|_| project_dir.to_path_buf());
-    let agent = format!("{name}-dev");
-
-    // Detect maw v2 workspace context
-    let (hook_cwd, spawn_cwd) = detect_hook_paths(&abs_path);
-
-    // Check if rite supports hooks (read-only: runs in a dry-run too)
-    if Tool::new("rite").arg("hooks").arg("list").run().is_err() {
-        return Ok(());
-    }
-
-    // Register router hook
-    let responder_memory_limit = config
-        .agents
-        .responder
-        .as_ref()
-        .and_then(|r| r.memory_limit.as_deref());
-    register_router_hook(
-        fx,
-        &hook_cwd,
-        &spawn_cwd,
-        name,
-        &agent,
-        responder_memory_limit,
-        allow_live_hooks,
-    )
-}
-
-fn detect_hook_paths(abs_path: &Path) -> (String, String) {
-    // In maw v2, if we're inside ws/default/, use the bare root
-    let abs_str = abs_path.display().to_string();
-    if let Some(parent) = abs_path.parent()
-        && parent.file_name().is_some_and(|n| n == "ws")
-        && let Some(bare_root) = parent.parent()
-        && bare_root.join(".manifold").exists()
-    {
-        let bare_str = bare_root.display().to_string();
-        return (bare_str.clone(), bare_str);
-    }
-    (abs_str.clone(), abs_str)
-}
-
-/// Register (or converge) the router hook. Its mutating `rite` calls go
-/// through `fx`, so a dry-run records the registration instead.
-pub(super) fn register_router_hook(
-    fx: &Effects,
-    hook_cwd: &str,
-    spawn_cwd: &str,
-    name: &str,
-    agent: &str,
-    memory_limit: Option<&str>,
-    allow_live_hooks: bool,
-) -> anyhow::Result<()> {
-    let env_inherit = crate::reply::hook_env_inherit();
-    let claim_uri = format!("agent://{name}-dev");
-    let spawn_name = format!("{name}-responder");
-    let description = format!("edict:{name}:responder");
-
-    let mut args: Vec<&str> = vec![
-        "--agent",
-        agent,
-        "--channel",
-        name,
-        "--claim",
-        &claim_uri,
-        "--claim-owner",
-        agent,
-        "--cwd",
-        hook_cwd,
-        "--ttl",
-        "600",
-        "--",
-        "vessel",
-        "spawn",
-        "--env-inherit",
-        env_inherit,
-    ];
-    if let Some(limit) = memory_limit {
-        args.push("--memory-limit");
-        args.push(limit);
-    }
-    args.extend_from_slice(&[
-        "--name",
-        &spawn_name,
-        "--cwd",
-        spawn_cwd,
-        "--",
-        "edict",
-        "run",
-        "responder",
-    ]);
-
-    match crate::subprocess::ensure_rite_hook_with(fx, &description, &args, allow_live_hooks) {
-        Ok((action, _id)) => {
-            fx.announce(format!("Router hook {action} for #{name}"));
-            Ok(())
-        }
-        Err(e) if e.is::<crate::rite_hook_guard::LiveHookRefused>() => Err(e),
-        Err(e) => {
-            eprintln!("Warning: Failed to register router hook: {e}");
-            Ok(())
-        }
-    }
 }
 
 // --- Seed bones ---

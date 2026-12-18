@@ -1,20 +1,4 @@
-//! `edict init --dry-run` in a project rooted under the system temp
-//! directory, with `RITE_DATA_DIR` unset, must NOT abort: the live-hook
-//! guard (`src/rite_hook_guard.rs`) records a planned refusal instead and
-//! lets the rest of the plan render normally. A dry-run previews; it never
-//! fails just because something it previewed would itself have failed.
-//!
-//! Contrast with `rite_hook_guard_refuses_live_hooks.rs`, which covers the
-//! same guard in apply mode (`edict init` with no `--dry-run`), where a
-//! refusal *does* abort with a non-zero exit.
-//!
-//! Like that test, `RITE_DATA_DIR` is left unset on purpose and `HOME`/
-//! `XDG_DATA_HOME` point at a sentinel tempdir — rite's default data dir
-//! derives from `HOME`/`XDG_DATA_HOME` (see
-//! `rite/src/core/project.rs::data_dir()`), so if the guard were ever
-//! silently broken, the live hook it would then actually register lands in
-//! this disposable sentinel, never the real one — and this test can check,
-//! positively, that no hook landed there.
+//! A dry run reports a skipped #projects announcement and leaves live hooks alone.
 
 use std::path::Path;
 use std::process::Command;
@@ -111,7 +95,7 @@ fn init_dry_run_in_a_tempdir_without_rite_data_dir_plans_a_refusal_instead_of_ab
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     // A dry-run previews; it must finish successfully even though one of the
-    // things it previewed (registering the hook) would itself be refused.
+    // things it previewed (announcing the project) would itself be refused.
     assert!(
         output.status.success(),
         "edict init --dry-run should exit 0 even when the live-hook guard would refuse \
@@ -120,7 +104,7 @@ fn init_dry_run_in_a_tempdir_without_rite_data_dir_plans_a_refusal_instead_of_ab
 
     // The refusal shows up in the rendered plan (not as an abort).
     assert!(
-        stdout.contains("would be REFUSED"),
+        stdout.contains("project registration on #projects would be skipped"),
         "expected the dry-run plan to note the refusal, got stdout:\n{stdout}"
     );
     assert!(

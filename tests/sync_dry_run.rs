@@ -169,24 +169,42 @@ fn sync_dry_run_lists_pending_changes_and_changes_nothing() {
     run_git(&sb.project, &["commit", "-q", "-m", "edict init"]);
 
     // Make the project stale: a managed doc deleted and its version marker
-    // out of date, and the router hook gone from the (sandboxed) store.
+    // out of date, with a previously installed responder.
     let agents = sb.project.join(".agents/edict");
     std::fs::remove_file(agents.join("triage.md")).expect("delete triage.md");
     std::fs::write(agents.join(".version"), "stale\n").expect("stale .version");
     let description = format!("edict:{name}:responder");
-    let hook_ids: Vec<String> = sb
-        .hooks()
-        .iter()
-        .filter(|h| h["description"].as_str() == Some(description.as_str()))
-        .filter_map(|h| h["id"].as_str().map(str::to_string))
-        .collect();
-    assert!(
-        !hook_ids.is_empty(),
-        "init should have registered the router hook"
-    );
-    for id in &hook_ids {
-        assert_ok(&sb.rite(&["hooks", "remove", id]), "rite hooks remove");
+    assert!(sb.hooks().is_empty());
+    for (owner, hook) in [
+        ("edict", description.as_str()),
+        ("custom", "custom"),
+        ("edict", "edict:other:responder"),
+    ] {
+        assert_ok(
+            &sb.rite(&[
+                "hooks",
+                "add",
+                "--cwd",
+                sb.project.to_str().unwrap(),
+                "--name",
+                hook,
+                "--owner",
+                owner,
+                "--channel",
+                name,
+                "--claim",
+                "agent://demo-dev",
+                "--release-on-exit",
+                "--",
+                "true",
+            ]),
+            "seed hook",
+        );
     }
+    let hooks = sb.hooks();
+    let id = hooks.iter().find(|h| h["name"] == description).unwrap()["id"]
+        .as_str()
+        .unwrap();
 
     let before = snapshot(&sb.root);
     let dry = sb.edict(&["sync", "--dry-run"]);
@@ -203,15 +221,8 @@ fn sync_dry_run_lists_pending_changes_and_changes_nothing() {
     for expected in [
         "Would change:",
         "create   .agents/edict/triage.md",
+        &format!("rite hooks remove {id}"),
         "update   .agents/edict/.version",
-        &format!("hook     {description} (create)"),
-        &format!("channel: {name}"),
-        &format!(
-            "cwd:     {}",
-            sb.project.canonicalize().expect("canon").display()
-        ),
-        "command: vessel spawn",
-        "edict run responder",
         "run      git commit -m chore: edict sync",
         "Run without --dry-run to execute.",
     ] {
@@ -226,10 +237,8 @@ fn sync_dry_run_lists_pending_changes_and_changes_nothing() {
     let real = sb.edict(&["sync", "--no-commit"]);
     assert_ok(&real, "edict sync");
     assert!(agents.join("triage.md").exists());
-    assert!(
-        sb.hooks()
-            .iter()
-            .any(|h| h["description"].as_str() == Some(description.as_str())),
-        "real sync should re-register the hook the dry-run planned"
-    );
+    assert_eq!(sb.hooks().len(), 2);
+    assert!(sb.hooks().iter().all(|h| h["name"] != description));
+    assert_ok(&sb.edict(&["sync", "--no-commit"]), "repeat sync");
+    assert_eq!(sb.hooks().len(), 2);
 }

@@ -22,24 +22,11 @@ External (not ours, but used heavily):
 
 Understanding the full chain from "message arrives" to "agent does work" is critical for debugging and development.
 
-### The Agent Spawn Chain
+### Manual responder
 
-```
-1. Message lands on a rite channel (e.g., `rite send myproject "New task" -L task-request`)
-2. rite checks registered hooks (`rite hooks list`) for matching conditions
-3. Matching hook fires → runs its command (typically `vessel spawn ...`)
-4. vessel spawn creates a PTY session, runs `edict run <subcommand>`
-5. The agent loop iterates: triage → start → work → review → finish
-6. Agent communicates back via `rite send`, updates bones via `bn`, manages workspace via `maw`
-```
-
-### Hook Types That Trigger Agents
-
-Registered during `edict init` (and updated via migrations):
-
-| Hook Type | Trigger | Spawns | Example |
-|-----------|---------|--------|---------|
-| **Router** (claim-based) | Any message on project channel, when no agent claimed | `edict run responder` | `rite hooks add --channel myproject --claim "agent://myproject-dev" ...` |
+`edict init` and `edict hooks install` install global agent hooks only. `edict sync`
+retires `edict:<project>:responder` when owned by `edict`. Custom automation
+can still invoke `edict run responder`.
 
 Security review has no ambient Rite hook. The author starts one named Vessel
 Codex session for the exact Seal review using
@@ -47,7 +34,7 @@ Codex session for the exact Seal review using
 with `--model gpt-6-sol -c daybreak=true -c model_reasoning_effort=xhigh` for
 security reviews, whether through Vessel or directly.
 
-The router hook spawns `edict run responder` which routes messages based on `!` prefixes:
+`edict run responder` routes messages based on `!` prefixes:
 - `!dev [msg]` — create bone + spawn dev-loop
 - `!bead [desc]` — create bone (with dedup via `bn search`)
 - `!q [question]` — answer with sonnet
@@ -58,29 +45,12 @@ The router hook spawns `edict run responder` which routes messages based on `!` 
 
 Also accepts old-style `q:` / `qq:` / `big q:` / `q(model):` prefixes for backwards compatibility.
 
-Hook commands use `vessel spawn --env-inherit "RITE_*,SSH_AUTH_SOCK,OTEL_EXPORTER_OTLP_ENDPOINT,TRACEPARENT"` to forward environment to the spawned agent. One namespace covers every var rite sets — `RITE_CHANNEL`, `RITE_MESSAGE_ID`, `RITE_AGENT`, `RITE_HOOK_ID`, and the lease-only `RITE_BATCH_COUNT` / `RITE_BATCH_MESSAGE_IDS` / `RITE_LEASE_PATTERN` — plus `RITE_DATA_DIR`, which keeps an isolated test store isolated across a spawn. The value lives in one place — `reply::hook_env_inherit()` (`src/reply.rs`).
+A custom hook can provide `RITE_MESSAGE_ID` as the reply anchor. For a lease
+batch the anchor is the last ID in `RITE_BATCH_MESSAGE_IDS`.
 
-A vessel older than 0.18 treats `RITE_*` as a literal name and inherits nothing, so `hook_env_inherit()` probes `vessel spawn --help` and falls back to the explicit list.
-
-`RITE_AGENT` holds the hook's `claim_owner` when it has one, which for every edict hook is the spawned agent itself, not the sender. The loops still resolve identity from `--agent` and override the env.
-
-### Hook Convergence
-
-`ensure_rite_hook` (`src/subprocess.rs`) converges a hook by its stable name (`rite hooks add --name edict:<project>:<role> --owner edict`), which rewrites the record in place and keeps its ID. Never remove-and-add:
-
-- The ID is the spawn-lease key (`spawn://<hook-id>/<channel>`). A new ID lets a replacement spawn beside a responder that still holds the old lease.
-- Fields edict does not pass keep their current values, so a converge cannot strip configuration edict never learned about — a lease above all.
-- `last_fired` survives, so a cooldown hook gets no free firing.
-
-Hooks registered before named hooks existed carry no name. Adding a named hook beside one produces a duplicate, so the first converge adopts them with `rite hooks set <id> --name … --owner edict`, which keeps the ID and the lease. Against a rite with no `--name` (probed from `hooks add --help`, since the feature landed after v0.33.0 was cut), the old remove-and-add path still applies.
-
-`RITE_MESSAGE_ID` is also the spawned agent's **reply anchor** — the message it must answer with `rite send --reply-to`. For a lease batch the anchor is the LAST id in `RITE_BATCH_MESSAGE_IDS` (chronological, triggering message last).
-
-### Hook Announcement and the Live-Hook Guard
-
-Before `ensure_rite_hook` mutates anything, it announces what's about to happen (`src/rite_hook_guard.rs`, `announce`): the resolved rite data dir (`RITE_DATA_DIR`, else `$XDG_DATA_HOME/rite`, else `$HOME/.local/share/rite` — mirroring `rite/src/core/project.rs::data_dir()`), printed once per process, followed by each hook's name/channel/cwd/command on stderr.
-
-It then guards (`guard`): if the hook's `--cwd` is under the system temp directory (`std::env::temp_dir()` or `/tmp`) and `RITE_DATA_DIR` is unset, registration is refused with an error naming `RITE_DATA_DIR` and `--dry-run` — a live hook there would otherwise spawn real agents against a throwaway project, using the machine's real rite data directory. Pass `--allow-live-hooks` to `edict init`/`edict sync`/`edict hooks install` to register anyway; setting `RITE_DATA_DIR` also allows it (and is the right choice for tests — see "Testing template changes safely" below). `edict init`/`sync` fail non-zero when the guard refuses on their primary registration path; best-effort hook migrations in `edict sync` log a warning and continue.
+For a temporary project without `RITE_DATA_DIR`, init skips the #projects
+announcement and sync skips live hook cleanup unless `--allow-live-hooks`
+is supplied.
 
 ### Observing Agents in Action
 
@@ -161,7 +131,7 @@ resolves from `$AGENT`/`$RITE_AGENT` env — no `--actor`/`--author` flags.
 
 ## Agent Subcommands
 
-All agent loops are built into the `edict` binary as subcommands under `edict run`. They are invoked by rite hooks via `vessel spawn`.
+All agent loops are built into the `edict` binary as subcommands under `edict run`. They can be launched directly or via `vessel spawn`.
 
 ### `edict run dev-loop` — Lead Dev Agent
 
@@ -222,7 +192,7 @@ THE single entrypoint for all project channel messages. Routes based on `!` pref
 
 **Flow:** Fetch message → route by prefix → dispatch to handler. Question mode enters a conversation loop with transcript buffer. Triage classifies bare messages and routes accordingly. Mid-conversation escalation creates a bone with conversation context and spawns dev-loop.
 
-**Unaddressed spawns:** the router hook fires on every channel message, so the responder also wakes for traffic between other agents. Before any agent run, it classifies the spawn batch (the trigger plus `RITE_BATCH_MESSAGE_IDS`) with the addressing rules below. When every message is known to be addressed to someone else (it only @mentions other agents, or replies in someone else's thread), the responder logs the skip to stderr, counts `edict.responder.skipped_unaddressed_total`, releases its `agent://` claim and clears its status, and exits with no agent run and no channel post. It does not stake a `message://` claim for a skipped batch. Addressed and unknown batches (for example, a thread fetch that fails) run as before. The check applies only to the spawn batch; follow-ups inside a conversation are answered without it.
+**Unaddressed spawns:** a custom channel-wide hook fires on every channel message, so the responder also wakes for traffic between other agents. Before any agent run, it classifies the spawn batch (the trigger plus `RITE_BATCH_MESSAGE_IDS`) with the addressing rules below. When every message is known to be addressed to someone else (it only @mentions other agents, or replies in someone else's thread), the responder logs the skip to stderr, counts `edict.responder.skipped_unaddressed_total`, releases its `agent://` claim and clears its status, and exits with no agent run and no channel post. It does not stake a `message://` claim for a skipped batch. Addressed and unknown batches (for example, a thread fetch that fails) run as before. The check applies only to the spawn batch; follow-ups inside a conversation are answered without it.
 
 **Turn failures:** a failed agent turn is logged and counted (`edict.responder.turn_failures_total`, attribute `addressed`), and posted as "Could not answer that: … Send it again to retry." only when the message was addressed to the responder. Addressed means: a DM with the responder, a `!`/colon command prefix, an @mention of the responder, a reply to a message the responder wrote, or a top-level message that mentions no one. A message that only @mentions other agents, or replies in someone else's thread, gets no failure post. For a hook batch (`RITE_BATCH_MESSAGE_IDS`) any addressed message counts. If the thread cannot be fetched (`rite history --thread <id> --format json`), the failure is posted. The logic lives in `src/commands/responder_addressing.rs`.
 
@@ -280,9 +250,9 @@ Migrations run automatically during `edict sync` when the config version is behi
 
 ### Init vs Sync
 
-**`edict init`** does everything: interactive config, creates `.agents/edict/`, copies all files, generates AGENTS.md + `.edict.toml`, initializes external tools (`bn init`, `maw init`, `seal init`), registers rite hooks, seeds initial bones, creates .gitignore. `edict init --dry-run` (like `edict sync --dry-run`) lists every one of those actions — project files, the global agent hooks under `$HOME` (`~/.claude/settings.json`, the Pi extension), `bn`/`maw`/`seal init`, the `#projects` announcement, the rite router hook (name, channel, cwd, command), seed bones, the `.gitignore` fetch (planned, not fetched) and the commit — then exits 0 having changed nothing. It works with `--no-interactive`; in interactive mode the prompts still run, since they only gather choices.
+**`edict init`** does everything: interactive config, creates `.agents/edict/`, copies all files, generates AGENTS.md + `.edict.toml`, initializes external tools (`bn init`, `maw init`, `seal init`), seeds initial bones, creates .gitignore. `edict init --dry-run` (like `edict sync --dry-run`) lists every one of those actions — project files, the global agent hooks under `$HOME` (`~/.claude/settings.json`, the Pi extension), `bn`/`maw`/`seal init`, the `#projects` announcement, seed bones, the `.gitignore` fetch (planned, not fetched) and the commit — then exits 0 having changed nothing. It works with `--no-interactive`; in interactive mode the prompts still run, since they only gather choices.
 
-**`edict sync`** is incremental: checks staleness, runs pending migrations, updates only changed components, preserves user edits outside managed markers. `--check` mode exits non-zero without changing anything (CI use). `--dry-run` lists what a sync would change — files created/updated (with a `+N -M lines` summary), migration steps, rite hooks to create/update/adopt/replace (name, channel, cwd, command), `git`/`bn` calls and the commit — then exits 0 without writing anything or running a mutating subprocess. Every sync side effect goes through `crate::effects::Effects` (`src/effects.rs`), which performs it or, under `--dry-run`, records it; new sync and init steps must use it (`fx.write`, `fx.write_generated` for content fetched at apply time, `fx.run`, `fx.run_command`, `fx.announce`, `fx.report` for apply-mode progress lines) rather than `fs::write`/`Tool::run`/`println!` directly. The only `dry_run` check is where each command builds its `Effects`.
+**`edict sync`** is incremental: checks staleness, runs pending migrations, updates only changed components, preserves user edits outside managed markers. `--check` mode exits non-zero without changing anything (CI use). `--dry-run` lists what a sync would change — files created/updated (with a `+N -M lines` summary), migration steps, retired Rite hooks to remove, `git`/`bn` calls and the commit — then exits 0 without writing anything or running a mutating subprocess. Every sync side effect goes through `crate::effects::Effects` (`src/effects.rs`), which performs it or, under `--dry-run`, records it; new sync and init steps must use it (`fx.write`, `fx.write_generated` for content fetched at apply time, `fx.run`, `fx.run_command`, `fx.announce`, `fx.report` for apply-mode progress lines) rather than `fs::write`/`Tool::run`/`println!` directly. The only `dry_run` check is where each command builds its `Effects`.
 
 ## .edict.toml Config
 
@@ -363,10 +333,7 @@ maw exec default -- just test       # cargo test
 
 ### Testing template changes safely
 
-A change to workflow docs, `agents-managed.md.jinja`, or hook-registration logic is not
-verified until you see it run through a real `init`/`sync`. Doing that carelessly can register
-a live rite hook in the machine's real data dir — see "Hook Announcement and the Live-Hook
-Guard" above; each of those hooks spawns a real agent. Verify without touching it.
+Use an isolated Rite data directory to verify init and sync without changing live hooks.
 
 **1. Preview.** `edict sync --dry-run` / `edict init --dry-run` render the full plan — files,
 hooks, migrations, the commit — and change nothing (see "Init vs Sync" above). Start here; it
@@ -419,7 +386,7 @@ git commit -q --allow-empty -m init
 
 edict init --no-interactive --name sandbox-proj --type cli --tools rite --no-commit
 edict sync --no-commit
-rite hooks list   # the hook is here, inside the sandbox
+rite hooks list   # expect no responder hook
 echo "sandbox: $sandbox (delete it when done)"
 SANDBOX
 ```
@@ -437,14 +404,7 @@ vessel list --format json
 ```
 
 Both must match before/after: the hook count, and the set of real agents (the sandbox recipe
-must never add one). The sandboxed run registers its hook inside `$RITE_DATA_DIR` only, so
-the real data dir never sees it.
-
-**4. If you forget the sandbox.** The live-hook guard refuses to register a hook when the
-project's `--cwd` is under the system temp directory and `RITE_DATA_DIR` is unset — `init`/
-`sync` exit non-zero, naming `RITE_DATA_DIR` and `--allow-live-hooks`. It only catches the
-temp-dir case: a throwaway project rooted elsewhere is not protected. Trust the sandbox
-recipe above, not the guard, to keep a test run isolated.
+must never add one). Verify the sandbox hook list separately.
 
 **Applies to**: Any manual testing with rite, vessel, seal, maw, or bn commands during
 development.
@@ -472,7 +432,7 @@ When asked to look at a vessel session, immediately run `vessel tail <name> --la
 
 Drop whatever you're doing and run the tail command. Analyze the output and report what the agent is doing, whether it's stuck, and what might need fixing.
 
-### Agent not spawning
+### Custom hook not spawning an agent
 1. Check hook registration: `rite hooks list` — is the router hook there? Does the channel match? It should point to `edict run responder`.
 2. Check claim availability: `rite claims list` — is the `agent://X-dev` claim already taken? (router hook won't fire if claimed)
 3. Check vessel: `vessel list` — is the agent already running?
