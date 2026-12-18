@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.34.0] - 2026-12-18
+
+### Changed
+
+- Edict no longer installs automatic Rite responder hooks. On each project's next `edict sync`, Edict removes the hook named `edict:<project>:responder` if its owner is `edict`. Preview with `edict sync --dry-run` and verify with `rite hooks list`. Custom and unnamed hooks remain in place. `edict run responder` is still available for manual use.
+- Sol security reviews now use `high` reasoning instead of `xhigh`. Daybreak and the criteria for blocking a change are unchanged.
+
 ## [0.33.1] - 2026-12-11
 
 ### Fixed
