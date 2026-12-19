@@ -191,7 +191,9 @@ pub fn review_recipe(ask: ReviewAsk, agent: &str, project: &str, indent: &str) -
   req=$(rite send --agent {agent} {project} "{message}" -L {label} --format json | jq -r .id)
   maw exec default -- bn bone comment add <id> "Review anchor: $req for <review-id>"
   Set `review_id=<review-id>`, `ws=$WS`, `request_anchor=$req`, and `kind={label}`. Then read and
-  execute `.agents/edict/security-review.md`'s **Launch contract** exactly. It starts one named,
+  execute `.agents/edict/security-review.md`'s Preconditions and Launch contract each round.
+  With focused Seal use `seal reviews verify` for this reviewer and require `seal block --threads`
+  to identify blockers. For unknown links follow the legacy instructions. It starts one named,
   labelled Vessel Codex session with `--model gpt-6-sol -c daybreak=true -c model_reasoning_effort=high`,
   passes those exact values, waits through Agentbus, and has the AUTHOR perform the Rite handoff
   and terminate that exact session.
@@ -199,7 +201,8 @@ pub fn review_recipe(ask: ReviewAsk, agent: &str, project: &str, indent: &str) -
 - Agentbus done + a real Seal vote from `{project}-security` on this review is required before
   continuing. Confirm it with `maw exec $WS -- seal review <review-id> --format json`.
   LGTM -> continue to finish in THIS iteration; open risk:medium/low threads are follow-ups that
-  `edict protocol finish` files as one bone, not blockers. BLOCKED -> fix the threads now: fix a
+  `edict protocol finish` files as one bone, not blockers. BLOCKED -> reply on the linked blockers,
+  leaving resolution to the verifying reviewer. Fix a
   pattern once at the guard with a shared helper (not only the reported site), add the
   reproducer as a regression test, list every call site you audited in your thread replies, and
   dispute on the thread any blocker that is not really risk:high. Retarget the review to the
@@ -298,6 +301,8 @@ mod tests {
                 .all(|l| l.is_empty() || l.starts_with("    "))
         );
         assert!(recipe.contains("security-review.md"));
+        assert!(recipe.contains("seal reviews verify"));
+        assert!(recipe.contains("seal block --threads"));
         assert!(
             recipe.contains("--model gpt-6-sol -c daybreak=true -c model_reasoning_effort=high")
         );

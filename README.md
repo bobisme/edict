@@ -109,6 +109,13 @@ When edict updates, run `edict sync` to pull the latest workflow doc changes.
 
 ## Agent loops
 
+With Seal 0.31 or newer, `edict protocol review-round <id> --workspace <ws>
+--format json` reports the previous vote's linked blockers. `--verify-head <sha>`
+checks the reviewer's verification range before launch. Re-reviews start with
+`seal reviews verify`: previous blockers, author replies and the patch since
+that reviewer's last vote. Older Seal installations use the event log and
+manual thread verification. Run `edict sync` to refresh the launch instructions.
+
 Project channel messages no longer start agents automatically. `edict sync`
 removes the current project's `edict:<project>:responder` hook when its owner
 is `edict`. Preview removals with `edict sync --dry-run`. Custom hooks and

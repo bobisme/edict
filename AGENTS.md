@@ -178,7 +178,9 @@ The reviewer blocks only on high/critical findings, regressions, and blockers
 whose fix does not work. Medium/low threads stay open; `edict protocol finish`
 files them as one follow-up bone, and `edict protocol merge` files any still
 open at merge (or blocks if it cannot). Re-reviews are delta reviews bounded by round
-(`edict protocol review-round`, read from the Seal event log). See the
+(`edict protocol review-round` uses Seal's rounds API, with an event-log
+fallback for older installations). Use `seal reviews verify` for the previous
+blockers, author replies and patch since the reviewer's last vote. See the
 template's Review policy section (`src/templates/docs/security-review.md`).
 `edict review-stats` measures the loop from Seal event logs (rounds, time per
 round, severity by round, blocks by what they opened, follow-up outcomes);

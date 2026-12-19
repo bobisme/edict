@@ -460,11 +460,11 @@ At the end of your work, output exactly one of these completion signals:
        * Check review status: maw exec $WS -- seal review <review-id>
        * If LGTM (approved): proceed to FINISH (step 7) — merge the review and close the bone.
        * If BLOCKED (changes requested): fix the issues, then re-request review:
-         1. Read threads: maw exec $WS -- seal review <review-id> (threads show inline with comments)
-         2. For each unresolved thread with reviewer feedback:
+         1. Follow .agents/edict/review-response.md to identify linked blockers (legacy: inspect the vote and discussion).
+         2. For each blocking thread:
             - Fix the code in the workspace (use absolute WS_PATH for file edits)
             - Reply: maw exec $WS -- seal reply <thread-id> --agent {agent} "Fixed: <what you did>"
-            - Resolve: maw exec $WS -- seal threads resolve <thread-id> --agent {agent}
+            - Leave resolution to the reviewer. Commit fixes before retargeting.
          3. Retarget: maw exec $WS -- seal reviews retarget <review-id> --agent {agent}
             (required before re-requesting — `seal reviews request` alone leaves the review's
             target commit pinned at the old, pre-fix anchor)

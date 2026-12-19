@@ -432,6 +432,11 @@ fn build_blocked_guidance(
     }
 
     if !security.is_empty() {
+        guidance.diagnostic(
+            "Use review-response.md to identify and reply to linked blockers before retargeting. \
+             Leave advisory threads for finish and verification to the reviewer."
+                .to_string(),
+        );
         let announce_msg =
             format!("Dedicated security re-review requested: {review_id} — addressed feedback");
         steps.push(shell::security_review_request_cmd(

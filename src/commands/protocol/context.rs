@@ -295,12 +295,84 @@ impl ProtocolContext {
         Ok(review_resp.into_detail())
     }
 
-    /// Read a review's raw Seal event log from `workspace`:
+    /// Older Seal releases have no capabilities command. Once support is
+    /// advertised, never hide a failed rounds query behind a log fallback.
+    pub(super) fn seal_rounds(
+        review_id: &str,
+        workspace: &str,
+        reviewer: &str,
+    ) -> Result<Option<String>, ContextError> {
+        Self::validate_review_id(review_id)?;
+        Self::validate_workspace_name(workspace)?;
+        let capabilities = match Self::run_subprocess(&[
+            "maw",
+            "exec",
+            workspace,
+            "--",
+            "seal",
+            "capabilities",
+            "--format",
+            "json",
+        ]) {
+            Ok(data) => data,
+            Err(ContextError::SubprocessFailed(message))
+                if message.contains("unrecognized subcommand 'capabilities'") =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        let caps: serde_json::Value = serde_json::from_str(&capabilities)
+            .map_err(|e| ContextError::ParseFailed(format!("Seal capabilities: {e}")))?;
+        if caps["capabilities"]["focused_rereview"] != 1 {
+            return Ok(None);
+        }
+        Self::run_subprocess(&[
+            "maw",
+            "exec",
+            workspace,
+            "--",
+            "seal",
+            "reviews",
+            "rounds",
+            review_id,
+            "--reviewer",
+            reviewer,
+            "--format",
+            "json",
+        ])
+        .map(Some)
+    }
+
+    pub(super) fn verification_view(
+        review_id: &str,
+        workspace: &str,
+        reviewer: &str,
+    ) -> Result<String, ContextError> {
+        Self::validate_review_id(review_id)?;
+        Self::validate_workspace_name(workspace)?;
+        Self::run_subprocess(&[
+            "maw",
+            "exec",
+            workspace,
+            "--",
+            "seal",
+            "reviews",
+            "verify",
+            review_id,
+            "--reviewer",
+            reviewer,
+            "--format",
+            "json",
+        ])
+    }
+
+    /// Read a legacy review's raw Seal event log from `workspace`:
     /// `maw exec <ws> -- cat .seal/reviews/<id>/events.jsonl`.
     ///
     /// Seal keeps one append-only log per review in the workspace's `.seal/`.
     /// `seal review --format json` shows only each reviewer's latest vote, so
-    /// anything that needs the vote history (the review round) reads this.
+    /// old versions need this fallback for vote history.
     ///
     /// # Errors
     ///

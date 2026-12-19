@@ -423,7 +423,7 @@ pub fn security_launch_contract_step(workspace: &str, bone_id: &str, kind: &str)
     };
     format!(
         "# Set review_id=<review-id>, ws={workspace_safe}, bone_id={bone_id}, request_anchor=$req, \
-         kind={kind}. Then follow .agents/edict/security-review.md's Launch contract exactly: it \
+         kind={kind}. Then follow .agents/edict/security-review.md's Preconditions and Launch contract exactly: it \
          launches one dedicated Daybreak Vessel session for this exact review. Do not use an \
          @mention or scan for another pending review."
     )
@@ -733,8 +733,11 @@ pub fn follow_up_cmd(
         "fu=$(maw exec default -- bn create --title {title} --kind task --label review \
          --description {description} --format json | jq -r .id) \
          && [ -n \"$fu\" ] && [ \"$fu\" != null ] \
-         && maw exec {workspace_safe} -- seal threads resolve \
-         --reason \"Deferred to follow-up bone $fu (non-blocking at LGTM)\" -- {ids} \
+         && (set --; if maw exec {workspace_safe} -- seal capabilities --format json 2>/dev/null \
+         | jq -e '.capabilities.focused_rereview == 1' >/dev/null; then \
+         set -- --disposition deferred --reference \"bone:$fu\"; fi; \
+         maw exec {workspace_safe} -- seal threads resolve \"$@\" \
+         --reason \"Deferred to follow-up bone $fu (non-blocking at LGTM)\" -- {ids}) \
          && maw exec default -- bn bone comment add {bone} {note}\"$fu\"",
         title = shell_escape(&title),
         description = shell_escape(&description),
@@ -987,7 +990,7 @@ mod tests {
         assert!(status.success(), "sh -n rejects: {step}");
         assert!(step.starts_with("fu=$(maw exec default -- bn create "));
         assert!(step.contains(
-            "seal threads resolve --reason \"Deferred to follow-up bone $fu (non-blocking at LGTM)\" -- th-1abc th-2def th-3ghi "
+            "seal threads resolve \"$@\" --reason \"Deferred to follow-up bone $fu (non-blocking at LGTM)\" -- th-1abc th-2def th-3ghi)"
         ));
         assert!(step.contains("[ -n \"$fu\" ] && [ \"$fu\" != null ]"));
     }
@@ -1077,7 +1080,9 @@ mod tests {
             format!(
                 "#!/bin/sh\n\
                  for a in \"$@\"; do printf '%s\\037' \"$a\" >> '{log}'; done; printf '\\036' >> '{log}'\n\
-                 case \"$*\" in *'bn create'*) \
+                 case \"$*\" in *'seal capabilities'*) \
+                   [ -n \"$LEGACY\" ] && exit 2; echo '{{\"capabilities\":{{\"focused_rereview\":1}}}}';; \
+                 *'bn create'*) \
                    [ -n \"$FAIL_CREATE\" ] && exit 1; echo '{{\"id\":\"bn-new1\"}}';; esac\n",
                 log = log.display()
             ),
@@ -1107,7 +1112,7 @@ mod tests {
             .filter(|c| !c.is_empty())
             .map(|c| c.split('\x1f').filter(|a| !a.is_empty()).collect())
             .collect();
-        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!(calls.len(), 4, "{calls:?}");
         let description = calls[0]
             .iter()
             .position(|a| *a == "--description")
@@ -1116,7 +1121,7 @@ mod tests {
         assert!(description.contains(&format!("th-1abc ({hostile}:3)")));
         assert!(!dir.join("pwned").exists());
         assert_eq!(
-            calls[1],
+            calls[2],
             [
                 "exec",
                 "frost-castle",
@@ -1124,6 +1129,10 @@ mod tests {
                 "seal",
                 "threads",
                 "resolve",
+                "--disposition",
+                "deferred",
+                "--reference",
+                "bone:bn-new1",
                 "--reason",
                 "Deferred to follow-up bone bn-new1 (non-blocking at LGTM)",
                 "--",
@@ -1131,10 +1140,22 @@ mod tests {
             ]
         );
         assert_eq!(
-            calls[2].last().copied(),
+            calls[3].last().copied(),
             Some("Open non-blocking threads from cr-123 filed as follow-up: bn-new1")
         );
 
+        std::fs::remove_file(&log).unwrap();
+        let legacy = std::process::Command::new("sh")
+            .args(["-c", &step])
+            .current_dir(&dir)
+            .env("PATH", &path)
+            .env("LEGACY", "1")
+            .status()
+            .unwrap();
+        assert!(legacy.success());
+        let legacy_calls = std::fs::read_to_string(&log).unwrap();
+        assert!(!legacy_calls.contains("--disposition"));
+        assert!(legacy_calls.contains("Deferred to follow-up bone bn-new1"));
         std::fs::remove_file(&log).unwrap();
         let failed = std::process::Command::new("sh")
             .args(["-c", &step])

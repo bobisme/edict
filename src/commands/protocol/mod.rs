@@ -126,7 +126,7 @@ pub enum ProtocolCommand {
     },
     /// Report which round a security review is in and the commit its reviewer last voted on
     ///
-    /// Reads the review's Seal event log. `round` is the reviewer's votes so far plus one;
+    /// Uses Seal rounds (legacy fallback: event log). `round` is the reviewer's votes so far plus one;
     /// `prev_target` is the base of the delta a re-review checks. Used by
     /// .agents/edict/security-review.md's Launch contract.
     ReviewRound {
@@ -138,6 +138,9 @@ pub enum ProtocolCommand {
         /// Reviewer whose votes count (default: <project>-security)
         #[arg(long)]
         reviewer: Option<String>,
+        /// Check Seal's focused verification scope against this HEAD before launch.
+        #[arg(long)]
+        verify_head: Option<String>,
         #[command(flatten)]
         args: ProtocolArgs,
     },
@@ -212,8 +215,15 @@ impl ProtocolCommand {
                 review_id,
                 workspace,
                 reviewer,
+                verify_head,
                 args,
-            } => Self::execute_review_round(review_id, workspace, reviewer.as_deref(), args),
+            } => Self::execute_review_round(
+                review_id,
+                workspace,
+                reviewer.as_deref(),
+                verify_head.as_deref(),
+                args,
+            ),
             Self::Cleanup { execute, args } => Self::execute_cleanup(*execute, args),
             Self::Merge {
                 workspace,
@@ -299,6 +309,7 @@ impl ProtocolCommand {
         review_id: &str,
         workspace: &str,
         reviewer: Option<&str>,
+        verify_head: Option<&str>,
         args: &ProtocolArgs,
     ) -> anyhow::Result<()> {
         let project_root = Self::resolve_project_root(args)?;
@@ -307,7 +318,13 @@ impl ProtocolCommand {
         let project = args.resolve_project(&config);
         let reviewer =
             reviewer.map_or_else(|| shell::security_reviewer_name(&project), str::to_string);
-        review_round::execute(review_id, workspace, &reviewer, args.resolve_format())
+        review_round::execute(
+            review_id,
+            workspace,
+            &reviewer,
+            verify_head,
+            args.resolve_format(),
+        )
     }
 
     /// Handle the `Cleanup` subcommand.
