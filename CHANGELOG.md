@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.35.0] - 2026-12-19
+
+### Added
+
+- With Seal 0.31 or newer, re-reviews start with the previous vote's linked blockers, author replies and the diff since that reviewer's last vote. `edict protocol review-round --verify-head <sha>` checks the target and review range before launch.
+- `edict protocol finish` and `merge` record deferred findings with a reference to the follow-up bone when Seal supports structured dispositions.
+
+Run `edict sync` in each project to refresh the review instructions. Older Seal versions retain the event-log fallback. Reviews without blocker links require manual verification of the previous vote and discussion.
+
 ## [0.34.0] - 2026-12-18
 
 ### Changed
